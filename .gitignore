@@ -1,0 +1,19 @@
+# Build artifacts
+/out
+mc-panel
+*.exe
+
+# Runtime data
+/data
+*.mcsp
+
+# Node / frontend
+web/node_modules
+# Keep web/dist out of git; it is generated. The Go build regenerates/embeds it.
+web/dist/assets
+
+# Env & editor
+.env
+.idea
+.vscode
+*.log

@@ -1,0 +1,191 @@
+// Typed API client for the mc-server-panel backend.
+
+export interface RuntimeMetric {
+  pid: number;
+  memoryMb: number;
+  cpuPercent: number;
+  uptimeSec: number;
+  players: number;
+}
+
+export interface Server {
+  id: string;
+  name: string;
+  loader: string;
+  mcVersion: string;
+  loaderVersion: string;
+  port: number;
+  memoryMb: number;
+  jvmArgs: string;
+  worldId: string | null;
+  coreJar: string;
+  properties: Record<string, string>;
+  autoRestart: boolean;
+  createdAt: string;
+  updatedAt: string;
+  status: string;
+  metric?: RuntimeMetric | null;
+}
+
+export interface World {
+  id: string;
+  name: string;
+  mcVersion: string;
+  source: string;
+  sizeBytes: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface Addon {
+  id: string;
+  serverId: string;
+  name: string;
+  filename: string;
+  kind: string;
+  sourceUrl: string;
+  enabled: boolean;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  actor: string;
+  action: string;
+  target: string;
+  details: Record<string, unknown>;
+}
+
+export interface DashboardData {
+  servers: Server[];
+  totalServers: number;
+  running: number;
+  worlds: number;
+  players: number;
+  memoryMb: number;
+}
+
+const TOKEN_KEY = "mcpanel_token";
+
+export const token = {
+  get: () => localStorage.getItem(TOKEN_KEY),
+  set: (t: string) => localStorage.setItem(TOKEN_KEY, t),
+  clear: () => localStorage.removeItem(TOKEN_KEY),
+};
+
+class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  const t = token.get();
+  if (t) headers["Authorization"] = `Bearer ${t}`;
+  let payload: BodyInit | undefined;
+  if (body instanceof FormData) {
+    payload = body;
+  } else if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+  const res = await fetch(path, { method, headers, body: payload });
+  if (res.status === 401) {
+    token.clear();
+    if (!path.endsWith("/login")) window.location.reload();
+  }
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) {
+    throw new ApiError(res.status, (data && data.error) || res.statusText);
+  }
+  return data as T;
+}
+
+export const api = {
+  login: (username: string, password: string) =>
+    request<{ token: string; user: string }>("POST", "/api/login", { username, password }),
+  me: () => request<{ user: string }>("GET", "/api/me"),
+  changeAccount: (username: string, password: string) =>
+    request<{ status: string }>("POST", "/api/account", { username, password }),
+
+  dashboard: () => request<DashboardData>("GET", "/api/dashboard"),
+  audit: (limit = 100) => request<AuditEntry[]>("GET", `/api/audit?limit=${limit}`),
+
+  loaders: () => request<string[]>("GET", "/api/loaders"),
+  versions: (loader: string) => request<string[]>("GET", `/api/loaders/${loader}/versions`),
+
+  servers: () => request<Server[]>("GET", "/api/servers"),
+  server: (id: string) => request<Server>("GET", `/api/servers/${id}`),
+  createServer: (body: unknown) =>
+    request<{ server: Server; warning: string }>("POST", "/api/servers", body),
+  updateServer: (id: string, body: unknown) =>
+    request<{ server: Server; warning: string }>("PUT", `/api/servers/${id}`, body),
+  deleteServer: (id: string) => request<{ status: string }>("DELETE", `/api/servers/${id}`),
+  startServer: (id: string) => request<unknown>("POST", `/api/servers/${id}/start`),
+  stopServer: (id: string) => request<unknown>("POST", `/api/servers/${id}/stop`),
+  command: (id: string, command: string) =>
+    request<unknown>("POST", `/api/servers/${id}/command`, { command }),
+  installCore: (id: string, body: unknown) =>
+    request<Server>("POST", `/api/servers/${id}/install-core`, body),
+
+  addons: (id: string) => request<Addon[]>("GET", `/api/servers/${id}/addons`),
+  uploadAddon: (id: string, file: File, kind: string) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<Addon>("POST", `/api/servers/${id}/addons?kind=${kind}`, fd);
+  },
+  addAddonUrl: (id: string, kind: string, downloadUrl: string, name: string) =>
+    request<Addon>("POST", `/api/servers/${id}/addons?kind=${kind}`, { downloadUrl, name }),
+  deleteAddon: (id: string, addonId: string) =>
+    request<unknown>("DELETE", `/api/servers/${id}/addons/${addonId}`),
+
+  importServer: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<{ server: Server; warning: string }>("POST", "/api/import", fd);
+  },
+  exportUrl: (id: string) => `/api/servers/${id}/export?token=${token.get()}`,
+
+  worlds: () => request<World[]>("GET", "/api/worlds"),
+  createWorld: (body: unknown) => request<World>("POST", "/api/worlds", body),
+  deleteWorld: (id: string) => request<unknown>("DELETE", `/api/worlds/${id}`),
+};
+
+// SSE helpers ---------------------------------------------------------------
+
+export type PanelEvent = { type: string; ts: number; data: any };
+
+export function subscribeEvents(onEvent: (ev: PanelEvent) => void): () => void {
+  const url = `/api/events?token=${token.get()}`;
+  const es = new EventSource(url);
+  const types = ["status", "notification", "metric", "console", "audit"];
+  for (const t of types) {
+    es.addEventListener(t, (e) => {
+      try {
+        onEvent({ type: t, ts: Date.now(), data: JSON.parse((e as MessageEvent).data).data });
+      } catch {
+        /* ignore */
+      }
+    });
+  }
+  return () => es.close();
+}
+
+export function subscribeConsole(serverId: string, onLine: (line: string) => void): () => void {
+  const url = `/api/servers/${serverId}/console?token=${token.get()}`;
+  const es = new EventSource(url);
+  es.onmessage = (e) => {
+    try {
+      onLine(JSON.parse(e.data));
+    } catch {
+      onLine(e.data);
+    }
+  };
+  return () => es.close();
+}
