@@ -164,7 +164,7 @@ func (s *Store) DeleteWorld(ctx context.Context, id string) error {
 
 func (s *Store) ListAddons(ctx context.Context, serverID string) ([]models.Addon, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id,server_id,name,filename,kind,source_url,enabled,size_bytes,created_at
+		`SELECT id,server_id,name,filename,kind,source_url,environment,enabled,size_bytes,created_at
 		 FROM addons WHERE server_id=$1 ORDER BY created_at`, serverID)
 	if err != nil {
 		return nil, err
@@ -173,7 +173,7 @@ func (s *Store) ListAddons(ctx context.Context, serverID string) ([]models.Addon
 	var out []models.Addon
 	for rows.Next() {
 		var a models.Addon
-		if err := rows.Scan(&a.ID, &a.ServerID, &a.Name, &a.Filename, &a.Kind, &a.SourceURL, &a.Enabled, &a.SizeBytes, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.ServerID, &a.Name, &a.Filename, &a.Kind, &a.SourceURL, &a.Environment, &a.Enabled, &a.SizeBytes, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -183,17 +183,17 @@ func (s *Store) ListAddons(ctx context.Context, serverID string) ([]models.Addon
 
 func (s *Store) CreateAddon(ctx context.Context, a *models.Addon) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO addons(id,server_id,name,filename,kind,source_url,enabled,size_bytes)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-		a.ID, a.ServerID, a.Name, a.Filename, a.Kind, a.SourceURL, a.Enabled, a.SizeBytes)
+		`INSERT INTO addons(id,server_id,name,filename,kind,source_url,environment,enabled,size_bytes)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		a.ID, a.ServerID, a.Name, a.Filename, a.Kind, a.SourceURL, a.Environment, a.Enabled, a.SizeBytes)
 	return err
 }
 
 func (s *Store) GetAddon(ctx context.Context, id string) (*models.Addon, error) {
 	var a models.Addon
 	err := s.pool.QueryRow(ctx,
-		`SELECT id,server_id,name,filename,kind,source_url,enabled,size_bytes,created_at FROM addons WHERE id=$1`, id).
-		Scan(&a.ID, &a.ServerID, &a.Name, &a.Filename, &a.Kind, &a.SourceURL, &a.Enabled, &a.SizeBytes, &a.CreatedAt)
+		`SELECT id,server_id,name,filename,kind,source_url,environment,enabled,size_bytes,created_at FROM addons WHERE id=$1`, id).
+		Scan(&a.ID, &a.ServerID, &a.Name, &a.Filename, &a.Kind, &a.SourceURL, &a.Environment, &a.Enabled, &a.SizeBytes, &a.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

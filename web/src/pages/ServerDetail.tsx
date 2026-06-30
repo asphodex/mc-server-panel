@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, Server, Addon, World, ModResult } from "../api";
+import { api, Server, Addon, World, ModResult, ModCategory } from "../api";
 import { subscribeConsole } from "../api";
 import { useApp } from "../store";
 import { StatusBadge, loaderIcon, fmtUptime, fmtBytes, Spinner, Empty, Modal } from "../lib";
 
-const TABS = ["Console", "Properties", "Add-ons", "Core & World", "Settings"];
+const TABS = ["Console", "Properties", "Add-ons", "Resource Pack", "Core & World", "Settings"];
 
 export default function ServerDetail() {
   const { id = "" } = useParams();
@@ -86,6 +86,7 @@ export default function ServerDetail() {
       {tab === "Console" && <ConsoleTab id={id} running={running} />}
       {tab === "Properties" && <PropertiesTab server={server} onSaved={load} />}
       {tab === "Add-ons" && <AddonsTab server={server} />}
+      {tab === "Resource Pack" && <ResourcePackTab server={server} onSaved={load} />}
       {tab === "Core & World" && <CoreWorldTab server={server} onSaved={load} running={running} />}
       {tab === "Settings" && <SettingsTab server={server} onChanged={load} />}
     </div>
@@ -282,6 +283,11 @@ function AddonsTab({ server }: { server: Server }) {
           </div>
         </div>
         <div className="spacer" />
+        {isMod && (
+          <a className="btn" href={api.clientPackUrl(server.id)} title="Download the client-side mods as a zip">
+            ⬇ Client pack
+          </a>
+        )}
         <input type="file" accept=".jar,.zip" ref={fileRef} onChange={upload} hidden />
         <button className="btn" onClick={() => fileRef.current?.click()}>⤓ Upload</button>
         <button className="btn btn-primary" onClick={() => setBrowse(true)}>🔍 Browse {kind}s</button>
@@ -331,38 +337,70 @@ function BrowseModsModal({
   const [source, setSource] = useState("modrinth");
   const [q, setQ] = useState("");
   const [results, setResults] = useState<ModResult[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [installing, setInstalling] = useState<string | null>(null);
+  const [categories, setCategories] = useState<ModCategory[]>([]);
+  const [category, setCategory] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     api.modSources().then((s) => {
       setSources(s);
       setSource(s[0] || "modrinth");
     });
-  }, []);
+    api.modCategories(server.id).then(setCategories).catch(() => setCategories([]));
+  }, [server.id]);
 
-  async function search() {
-    setLoading(true);
+  // runSearch fetches one page; offset 0 replaces, otherwise appends.
+  async function runSearch(offset: number) {
+    const replace = offset === 0;
+    replace ? setLoading(true) : setLoadingMore(true);
     try {
-      const res = await api.searchMods(server.id, source, q);
-      setResults(res.results);
+      const res = await api.searchMods(server.id, source, q, source === "modrinth" ? category : "", offset);
+      setTotal(res.total);
+      setResults((prev) => (replace ? res.results : [...prev, ...res.results]));
     } catch (ex: any) {
-      pushToast({ level: "error", title: "Search failed", msg: ex.message });
-      setResults([]);
+      if (replace) {
+        pushToast({ level: "error", title: "Search failed", msg: ex.message });
+        setResults([]);
+        setTotal(0);
+      }
     } finally {
-      setLoading(false);
+      replace ? setLoading(false) : setLoadingMore(false);
     }
   }
-  // Initial + on source change: show popular results.
+
+  function search() {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    runSearch(0);
+  }
+
+  // Initial + on source/category change: refresh results.
   useEffect(() => {
     search();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source]);
+  }, [source, category]);
+
+  // Infinite scroll: load the next page when nearing the bottom.
+  function onScroll() {
+    const el = scrollRef.current;
+    if (!el || loading || loadingMore || results.length >= total) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
+      runSearch(results.length);
+    }
+  }
 
   async function install(m: ModResult) {
     setInstalling(m.projectId);
     try {
-      await api.installMod(server.id, { source: m.source, projectId: m.projectId, name: m.name });
+      await api.installMod(server.id, {
+        source: m.source,
+        projectId: m.projectId,
+        name: m.name,
+        environment: m.environment,
+      });
       pushToast({ level: "success", title: `Installed ${m.name}` });
       onInstalled();
     } catch (ex: any) {
@@ -399,10 +437,23 @@ function BrowseModsModal({
           {loading ? <Spinner /> : "Search"}
         </button>
       </div>
+      {source === "modrinth" && categories.length > 0 && (
+        <div className="field" style={{ marginBottom: 12, maxWidth: 260 }}>
+          <select value={category} onChange={(e) => setCategory(e.target.value)}>
+            <option value="">All categories</option>
+            {categories.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="muted" style={{ marginBottom: 10 }}>
-        Results are filtered to <b>{server.loader}</b> + <b>{server.mcVersion}</b>. One click downloads & installs.
+        Filtered to <b>{server.loader}</b> + <b>{server.mcVersion}</b>
+        {kind === "mod" && <> · client-only mods are hidden</>}. One click downloads &amp; installs.
       </div>
-      <div style={{ maxHeight: "52vh", overflowY: "auto" }}>
+      <div style={{ maxHeight: "52vh", overflowY: "auto" }} ref={scrollRef} onScroll={onScroll}>
         {loading ? (
           <div className="center-load" style={{ height: 160 }}><Spinner /></div>
         ) : results.length === 0 ? (
@@ -423,7 +474,13 @@ function BrowseModsModal({
                   <div className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {m.description}
                   </div>
-                  <div className="muted">⬇ {m.downloads.toLocaleString()}</div>
+                  <div className="chips" style={{ marginTop: 6 }}>
+                    <span className="muted">⬇ {m.downloads.toLocaleString()}</span>
+                    {m.environment && <span className="chip chip-env">{m.environment}</span>}
+                    {(m.categories || []).slice(0, 3).map((c) => (
+                      <span key={c} className="chip">{c}</span>
+                    ))}
+                  </div>
                 </div>
                 <button
                   className="btn btn-sm btn-primary"
@@ -434,6 +491,254 @@ function BrowseModsModal({
                 </button>
               </div>
             ))}
+            <div style={{ textAlign: "center", padding: "16px 0 4px" }}>
+              {loadingMore ? (
+                <Spinner />
+              ) : results.length < total ? (
+                <button className="btn btn-sm btn-ghost" onClick={() => runSearch(results.length)}>
+                  Load more
+                </button>
+              ) : (
+                <span className="muted">
+                  {results.length} of {total} result{total === 1 ? "" : "s"}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// --- Resource Pack ---
+function ResourcePackTab({ server, onSaved }: { server: Server; onSaved: () => void }) {
+  const { pushToast } = useApp();
+  const [browse, setBrowse] = useState(false);
+  const [url, setUrl] = useState(server.properties["resource-pack"] || "");
+  const [sha1, setSha1] = useState(server.properties["resource-pack-sha1"] || "");
+  const [require, setRequire] = useState(server.properties["require-resource-pack"] === "true");
+  const [busy, setBusy] = useState(false);
+  const current = server.properties["resource-pack"] || "";
+
+  async function applyCustom() {
+    if (!url) {
+      pushToast({ level: "error", title: "URL required" });
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.setResourcePack(server.id, { url, sha1, require });
+      pushToast({ level: "success", title: "Resource pack applied" });
+      onSaved();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Failed", msg: ex.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clear() {
+    setBusy(true);
+    try {
+      await api.clearResourcePack(server.id);
+      setUrl("");
+      setSha1("");
+      pushToast({ level: "info", title: "Resource pack removed" });
+      onSaved();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Failed", msg: ex.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+      <div className="glass card">
+        <div style={{ fontWeight: 650, marginBottom: 4 }}>Server resource pack</div>
+        <div className="muted" style={{ marginBottom: 16 }}>
+          Pushed to every player on join. Browse Modrinth or paste a direct pack URL.
+        </div>
+        {current ? (
+          <div className="glass-soft" style={{ padding: 12, marginBottom: 16 }}>
+            <div className="muted">Currently active</div>
+            <div style={{ fontSize: 13, wordBreak: "break-all", marginTop: 4 }}>{current}</div>
+          </div>
+        ) : (
+          <div className="muted" style={{ marginBottom: 16 }}>No resource pack set.</div>
+        )}
+        <button className="btn btn-primary" onClick={() => setBrowse(true)} style={{ marginRight: 10 }}>
+          🔍 Browse Modrinth
+        </button>
+        {current && (
+          <button className="btn btn-danger" onClick={clear} disabled={busy}>
+            Remove
+          </button>
+        )}
+      </div>
+
+      <div className="glass card">
+        <div style={{ fontWeight: 650, marginBottom: 16 }}>Custom URL</div>
+        <div className="field">
+          <label>Resource pack URL (.zip)</label>
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/pack.zip" />
+        </div>
+        <div className="field">
+          <label>SHA-1 (optional, recommended)</label>
+          <input value={sha1} onChange={(e) => setSha1(e.target.value)} placeholder="40-char hex" />
+        </div>
+        <div className="field">
+          <label>
+            <input
+              type="checkbox"
+              checked={require}
+              onChange={(e) => setRequire(e.target.checked)}
+              style={{ width: "auto", marginRight: 8, verticalAlign: "middle" }}
+            />
+            Require pack to play
+          </label>
+        </div>
+        <button className="btn btn-primary" onClick={applyCustom} disabled={busy}>
+          {busy ? <Spinner /> : "Apply URL"}
+        </button>
+      </div>
+
+      {browse && (
+        <ResourcePackModal
+          server={server}
+          require={require}
+          onClose={() => setBrowse(false)}
+          onApplied={() => {
+            setBrowse(false);
+            onSaved();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ResourcePackModal({
+  server,
+  require,
+  onClose,
+  onApplied,
+}: {
+  server: Server;
+  require: boolean;
+  onClose: () => void;
+  onApplied: () => void;
+}) {
+  const { pushToast } = useApp();
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<ModResult[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [applying, setApplying] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  async function run(offset: number) {
+    const replace = offset === 0;
+    replace ? setLoading(true) : setLoadingMore(true);
+    try {
+      const res = await api.searchResourcePacks(server.id, q, offset);
+      setTotal(res.total);
+      setResults((prev) => (replace ? res.results : [...prev, ...res.results]));
+    } catch (ex: any) {
+      if (replace) {
+        pushToast({ level: "error", title: "Search failed", msg: ex.message });
+        setResults([]);
+        setTotal(0);
+      }
+    } finally {
+      replace ? setLoading(false) : setLoadingMore(false);
+    }
+  }
+  function search() {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    run(0);
+  }
+  useEffect(() => {
+    run(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  function onScroll() {
+    const el = scrollRef.current;
+    if (!el || loading || loadingMore || results.length >= total) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 140) run(results.length);
+  }
+
+  async function apply(m: ModResult) {
+    setApplying(m.projectId);
+    try {
+      await api.setResourcePack(server.id, { projectId: m.projectId, name: m.name, require });
+      pushToast({ level: "success", title: `Applied ${m.name}` });
+      onApplied();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Apply failed", msg: ex.message });
+    } finally {
+      setApplying(null);
+    }
+  }
+
+  return (
+    <Modal title={`Resource packs · ${server.mcVersion}`} onClose={onClose} wide>
+      <div className="toolbar" style={{ marginBottom: 14 }}>
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && search()}
+          placeholder={`Search resource packs for ${server.mcVersion}…`}
+          autoFocus
+        />
+        <button className="btn btn-primary" onClick={search} disabled={loading}>
+          {loading ? <Spinner /> : "Search"}
+        </button>
+      </div>
+      <div style={{ maxHeight: "52vh", overflowY: "auto" }} ref={scrollRef} onScroll={onScroll}>
+        {loading ? (
+          <div className="center-load" style={{ height: 160 }}><Spinner /></div>
+        ) : results.length === 0 ? (
+          <Empty icon="🎨" text="No resource packs found." />
+        ) : (
+          <div className="list">
+            {results.map((m) => (
+              <div className="list-row" key={m.projectId}>
+                {m.iconUrl ? (
+                  <img src={m.iconUrl} width={38} height={38} style={{ borderRadius: 9, objectFit: "cover" }} />
+                ) : (
+                  <span style={{ fontSize: 22 }}>🎨</span>
+                )}
+                <div className="grow" style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {m.name} <span className="muted" style={{ fontWeight: 400 }}>by {m.author}</span>
+                  </div>
+                  <div className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {m.description}
+                  </div>
+                  <div className="chips" style={{ marginTop: 6 }}>
+                    <span className="muted">⬇ {m.downloads.toLocaleString()}</span>
+                    {(m.categories || []).slice(0, 3).map((c) => (
+                      <span key={c} className="chip">{c}</span>
+                    ))}
+                  </div>
+                </div>
+                <button className="btn btn-sm btn-primary" onClick={() => apply(m)} disabled={applying === m.projectId}>
+                  {applying === m.projectId ? <Spinner /> : "Apply"}
+                </button>
+              </div>
+            ))}
+            <div style={{ textAlign: "center", padding: "16px 0 4px" }}>
+              {loadingMore ? (
+                <Spinner />
+              ) : results.length < total ? (
+                <button className="btn btn-sm btn-ghost" onClick={() => run(results.length)}>Load more</button>
+              ) : (
+                <span className="muted">{results.length} of {total}</span>
+              )}
+            </div>
           </div>
         )}
       </div>

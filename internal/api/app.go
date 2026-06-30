@@ -50,6 +50,7 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /api/dashboard", a.handleDashboard)
 	api.HandleFunc("GET /api/events", a.handleEvents)
 	api.HandleFunc("GET /api/audit", a.handleAudit)
+	api.HandleFunc("DELETE /api/audit", a.handleClearAudit)
 
 	api.HandleFunc("GET /api/loaders", a.handleLoaders)
 	api.HandleFunc("GET /api/loaders/{loader}/versions", a.handleVersions)
@@ -65,14 +66,20 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /api/servers/{id}/console", a.handleConsole)
 	api.HandleFunc("POST /api/servers/{id}/install-core", a.handleInstallCore)
 	api.HandleFunc("GET /api/servers/{id}/export", a.handleExportServer)
+	api.HandleFunc("GET /api/servers/{id}/client-pack", a.handleClientPack)
 
 	api.HandleFunc("GET /api/servers/{id}/addons", a.handleListAddons)
 	api.HandleFunc("POST /api/servers/{id}/addons", a.handleUploadAddon)
 	api.HandleFunc("DELETE /api/servers/{id}/addons/{addonId}", a.handleDeleteAddon)
 
 	api.HandleFunc("GET /api/mod-sources", a.handleModSources)
+	api.HandleFunc("GET /api/servers/{id}/mods/categories", a.handleModCategories)
 	api.HandleFunc("GET /api/servers/{id}/mods/search", a.handleSearchMods)
 	api.HandleFunc("POST /api/servers/{id}/mods/install", a.handleInstallMod)
+
+	api.HandleFunc("GET /api/servers/{id}/resourcepacks/search", a.handleSearchResourcePacks)
+	api.HandleFunc("POST /api/servers/{id}/resourcepack", a.handleSetResourcePack)
+	api.HandleFunc("DELETE /api/servers/{id}/resourcepack", a.handleClearResourcePack)
 
 	api.HandleFunc("POST /api/import", a.handleImportServer)
 

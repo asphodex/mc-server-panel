@@ -14,7 +14,7 @@ func (r *Registry) cfHeaders() map[string]string {
 	return map[string]string{"x-api-key": r.cfKey, "Accept": "application/json"}
 }
 
-func (r *Registry) searchCurseforge(ctx context.Context, query string, f Filter) ([]ModResult, error) {
+func (r *Registry) searchCurseforge(ctx context.Context, query string, f Filter, offset int) (*SearchPage, error) {
 	q := url.Values{}
 	q.Set("gameId", strconv.Itoa(minecraftGameID))
 	q.Set("classId", strconv.Itoa(f.CFClassID))
@@ -22,12 +22,16 @@ func (r *Registry) searchCurseforge(ctx context.Context, query string, f Filter)
 	q.Set("gameVersion", f.MCVersion)
 	q.Set("sortField", "2") // popularity
 	q.Set("sortOrder", "desc")
-	q.Set("pageSize", "30")
+	q.Set("pageSize", strconv.Itoa(PageSize))
+	q.Set("index", strconv.Itoa(offset))
 	if f.CFLoader > 0 {
 		q.Set("modLoaderType", strconv.Itoa(f.CFLoader))
 	}
 
 	var resp struct {
+		Pagination struct {
+			TotalCount int `json:"totalCount"`
+		} `json:"pagination"`
 		Data []struct {
 			ID            int    `json:"id"`
 			Name          string `json:"name"`
@@ -54,10 +58,15 @@ func (r *Registry) searchCurseforge(ctx context.Context, query string, f Filter)
 		out = append(out, ModResult{
 			Source: "curseforge", ProjectID: strconv.Itoa(m.ID), Slug: m.Slug, Name: m.Name,
 			Description: m.Summary, Author: author, Downloads: m.DownloadCount,
-			IconURL: m.Logo.ThumbnailURL, Kind: f.Kind,
+			IconURL: m.Logo.ThumbnailURL, Kind: f.Kind, Environment: "server",
 		})
 	}
-	return out, nil
+	// CurseForge caps search pagination at index+pageSize <= 10000.
+	total := resp.Pagination.TotalCount
+	if total > 10000 {
+		total = 10000
+	}
+	return &SearchPage{Results: out, Total: total, Offset: offset}, nil
 }
 
 func (r *Registry) resolveCurseforge(ctx context.Context, projectID, fileID string, f Filter) (*ResolvedFile, error) {

@@ -10,7 +10,7 @@ import (
 
 const modrinthBase = "https://api.modrinth.com/v2"
 
-func (r *Registry) searchModrinth(ctx context.Context, query string, f Filter) ([]ModResult, error) {
+func (r *Registry) searchModrinth(ctx context.Context, query string, f Filter, offset int) (*SearchPage, error) {
 	// Build facets: project_type, version, and an OR-group of loader categories.
 	groups := [][]string{
 		{"project_type:" + f.ProjType},
@@ -23,20 +23,33 @@ func (r *Registry) searchModrinth(ctx context.Context, query string, f Filter) (
 		}
 		groups = append(groups, cat)
 	}
+	// For mods, only show content that actually runs on a server: exclude
+	// client-only mods (server_side:unsupported).
+	if f.ProjType == "mod" {
+		groups = append(groups, []string{"server_side:required", "server_side:optional"})
+	}
+	// Optional content-category filter chosen in the UI.
+	if f.Category != "" {
+		groups = append(groups, []string{"categories:" + f.Category})
+	}
 	facets, _ := json.Marshal(groups)
 
-	u := fmt.Sprintf("%s/search?limit=30&index=relevance&query=%s&facets=%s",
-		modrinthBase, url.QueryEscape(query), url.QueryEscape(string(facets)))
+	u := fmt.Sprintf("%s/search?limit=%d&offset=%d&index=relevance&query=%s&facets=%s",
+		modrinthBase, PageSize, offset, url.QueryEscape(query), url.QueryEscape(string(facets)))
 
 	var resp struct {
-		Hits []struct {
-			ProjectID   string `json:"project_id"`
-			Slug        string `json:"slug"`
-			Title       string `json:"title"`
-			Description string `json:"description"`
-			Author      string `json:"author"`
-			Downloads   int64  `json:"downloads"`
-			IconURL     string `json:"icon_url"`
+		TotalHits int `json:"total_hits"`
+		Hits      []struct {
+			ProjectID   string   `json:"project_id"`
+			Slug        string   `json:"slug"`
+			Title       string   `json:"title"`
+			Description string   `json:"description"`
+			Author      string   `json:"author"`
+			Downloads   int64    `json:"downloads"`
+			IconURL     string   `json:"icon_url"`
+			DisplayCats []string `json:"display_categories"`
+			ServerSide  string   `json:"server_side"`
+			ClientSide  string   `json:"client_side"`
 		} `json:"hits"`
 	}
 	if err := r.getJSON(ctx, u, nil, &resp); err != nil {
@@ -47,16 +60,28 @@ func (r *Registry) searchModrinth(ctx context.Context, query string, f Filter) (
 		out = append(out, ModResult{
 			Source: "modrinth", ProjectID: h.ProjectID, Slug: h.Slug, Name: h.Title,
 			Description: h.Description, Author: h.Author, Downloads: h.Downloads,
-			IconURL: h.IconURL, Kind: f.Kind,
+			IconURL: h.IconURL, Kind: f.Kind, Categories: h.DisplayCats,
+			Environment: environment(h.ClientSide, h.ServerSide),
 		})
 	}
-	return out, nil
+	return &SearchPage{Results: out, Total: resp.TotalHits, Offset: offset}, nil
+}
+
+// environment summarizes whether a project runs on server-only or both sides.
+func environment(client, server string) string {
+	if client != "unsupported" && server != "unsupported" {
+		return "client+server"
+	}
+	return "server"
 }
 
 type modrinthFile struct {
 	URL      string `json:"url"`
 	Filename string `json:"filename"`
 	Primary  bool   `json:"primary"`
+	Hashes   struct {
+		Sha1 string `json:"sha1"`
+	} `json:"hashes"`
 }
 
 func (r *Registry) resolveModrinth(ctx context.Context, projectID, fileID string, f Filter) (*ResolvedFile, error) {
@@ -81,11 +106,11 @@ func (r *Registry) resolveModrinth(ctx context.Context, projectID, fileID string
 			continue
 		}
 		if chosen := pickModrinthFile(v.Files); chosen != nil {
-			return &ResolvedFile{URL: chosen.URL, Filename: chosen.Filename}, nil
+			return &ResolvedFile{URL: chosen.URL, Filename: chosen.Filename, Sha1: chosen.Hashes.Sha1}, nil
 		}
 	}
 	if file := pickModrinthFile(vers[0].Files); file != nil {
-		return &ResolvedFile{URL: file.URL, Filename: file.Filename}, nil
+		return &ResolvedFile{URL: file.URL, Filename: file.Filename, Sha1: file.Hashes.Sha1}, nil
 	}
 	return nil, fmt.Errorf("no downloadable file found")
 }

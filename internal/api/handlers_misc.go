@@ -74,7 +74,8 @@ func (a *App) handleVersions(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleAudit(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	entries, err := a.Audit.List(r.Context(), limit)
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	entries, total, err := a.Audit.List(r.Context(), limit, offset)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -82,7 +83,20 @@ func (a *App) handleAudit(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []models.AuditEntry{}
 	}
-	writeJSON(w, http.StatusOK, entries)
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "total": total, "offset": offset})
+}
+
+// handleClearAudit prunes the audit log. ?days=N keeps recent entries; omitting
+// it (or days<=0) clears everything.
+func (a *App) handleClearAudit(w http.ResponseWriter, r *http.Request) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	n, err := a.Audit.Clear(r.Context(), days)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	a.Audit.Log(r.Context(), a.actor(r.Context()), "audit.clear", "", map[string]any{"removed": n, "olderThanDays": days})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": n})
 }
 
 func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {

@@ -342,6 +342,15 @@ func (a *App) loadServer(w http.ResponseWriter, r *http.Request) *models.Server 
 	return sv
 }
 
+// persistServerProps saves a server and re-writes its server.properties file so
+// configuration changes (e.g. resource pack) land on disk for the next start.
+func (a *App) persistServerProps(r *http.Request, sv *models.Server) error {
+	if err := a.Store.UpdateServer(r.Context(), sv); err != nil {
+		return err
+	}
+	return mcprops.Write(a.Storage.ServerDir(sv.ID), sv.Properties, sv.Port, sv.Properties["level-name"])
+}
+
 func (a *App) portWarning(r *http.Request, port int, exceptID string) string {
 	if id, used, _ := a.Store.PortInUse(r.Context(), port, exceptID); used {
 		return fmt.Sprintf("port %d is also configured on another server (%s)", port, id)

@@ -14,21 +14,31 @@ import (
 
 // ModResult is a normalized search hit across sources.
 type ModResult struct {
-	Source      string `json:"source"`
-	ProjectID   string `json:"projectId"`
-	Slug        string `json:"slug"`
+	Source      string   `json:"source"`
+	ProjectID   string   `json:"projectId"`
+	Slug        string   `json:"slug"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Author      string   `json:"author"`
+	Downloads   int64    `json:"downloads"`
+	IconURL     string   `json:"iconUrl"`
+	Kind        string   `json:"kind"` // mod | plugin | datapack
+	Categories  []string `json:"categories"`
+	Environment string   `json:"environment"` // server | client+server
+}
+
+// Category is a selectable filter tag for a project type.
+type Category struct {
 	Name        string `json:"name"`
-	Description string `json:"description"`
-	Author      string `json:"author"`
-	Downloads   int64  `json:"downloads"`
-	IconURL     string `json:"iconUrl"`
-	Kind        string `json:"kind"` // mod | plugin | datapack
+	ProjectType string `json:"projectType"`
+	Header      string `json:"header"`
 }
 
 // ResolvedFile is a concrete downloadable artifact.
 type ResolvedFile struct {
 	URL      string
 	Filename string
+	Sha1     string
 }
 
 // Filter expresses the compatibility constraints derived from a server.
@@ -38,6 +48,7 @@ type Filter struct {
 	Kind      string   // mod | plugin | datapack (what we store the result as)
 	ProjType  string   // Modrinth project_type
 	Cats      []string // Modrinth loader categories (OR-ed)
+	Category  string   // optional content category filter (e.g. "technology")
 	CFClassID int      // CurseForge classId
 	CFLoader  int      // CurseForge modLoaderType (0 = any)
 }
@@ -60,6 +71,15 @@ func FilterFor(loader, mcVersion string) Filter {
 	return f
 }
 
+// FilterForResourcePack builds a Filter for browsing server resource packs.
+// Resource packs are loader-independent (Modrinth tags them with "minecraft").
+func FilterForResourcePack(mcVersion string) Filter {
+	return Filter{
+		MCVersion: mcVersion, Kind: "resourcepack", ProjType: "resourcepack",
+		Cats: []string{"minecraft"},
+	}
+}
+
 // Registry dispatches to the available sources.
 type Registry struct {
 	client *http.Client
@@ -78,16 +98,29 @@ func (r *Registry) Sources() []string {
 	return []string{"modrinth"}
 }
 
-// Search returns hits from the named source.
-func (r *Registry) Search(ctx context.Context, source, query string, f Filter) ([]ModResult, error) {
+// PageSize is the number of hits requested per page.
+const PageSize = 30
+
+// SearchPage is one page of results plus the total available for pagination.
+type SearchPage struct {
+	Results []ModResult `json:"results"`
+	Total   int         `json:"total"`
+	Offset  int         `json:"offset"`
+}
+
+// Search returns a page of hits from the named source starting at offset.
+func (r *Registry) Search(ctx context.Context, source, query string, f Filter, offset int) (*SearchPage, error) {
+	if offset < 0 {
+		offset = 0
+	}
 	switch source {
 	case "", "modrinth":
-		return r.searchModrinth(ctx, query, f)
+		return r.searchModrinth(ctx, query, f, offset)
 	case "curseforge":
 		if r.cfKey == "" {
 			return nil, fmt.Errorf("CurseForge is not configured (set CURSEFORGE_API_KEY)")
 		}
-		return r.searchCurseforge(ctx, query, f)
+		return r.searchCurseforge(ctx, query, f, offset)
 	default:
 		return nil, fmt.Errorf("unknown source %q", source)
 	}
@@ -106,6 +139,27 @@ func (r *Registry) Resolve(ctx context.Context, source, projectID, fileID string
 	default:
 		return nil, fmt.Errorf("unknown source %q", source)
 	}
+}
+
+// Categories returns Modrinth's content categories for a project type, used to
+// populate the in-app category filter.
+func (r *Registry) Categories(ctx context.Context, projType string) ([]Category, error) {
+	var all []struct {
+		Name        string `json:"name"`
+		ProjectType string `json:"project_type"`
+		Header      string `json:"header"`
+	}
+	if err := r.getJSON(ctx, modrinthBase+"/tag/category", nil, &all); err != nil {
+		return nil, err
+	}
+	out := make([]Category, 0, len(all))
+	for _, c := range all {
+		if projType != "" && c.ProjectType != projType {
+			continue
+		}
+		out = append(out, Category{Name: c.Name, ProjectType: c.ProjectType, Header: c.Header})
+	}
+	return out, nil
 }
 
 func (r *Registry) getJSON(ctx context.Context, url string, headers map[string]string, out any) error {

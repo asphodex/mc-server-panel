@@ -65,15 +65,16 @@ type World struct {
 
 // Addon is a mod or plugin attached to a server.
 type Addon struct {
-	ID        string    `json:"id"`
-	ServerID  string    `json:"serverId"`
-	Name      string    `json:"name"`
-	Filename  string    `json:"filename"`
-	Kind      string    `json:"kind"` // mod | plugin | datapack
-	SourceURL string    `json:"sourceUrl"`
-	Enabled   bool      `json:"enabled"`
-	SizeBytes int64     `json:"sizeBytes"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	ServerID    string    `json:"serverId"`
+	Name        string    `json:"name"`
+	Filename    string    `json:"filename"`
+	Kind        string    `json:"kind"` // mod | plugin | datapack
+	SourceURL   string    `json:"sourceUrl"`
+	Environment string    `json:"environment"` // client+server | server | "" (unknown)
+	Enabled     bool      `json:"enabled"`
+	SizeBytes   int64     `json:"sizeBytes"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // AuditEntry is a single audit-log record.

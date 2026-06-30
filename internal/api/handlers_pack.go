@@ -73,6 +73,52 @@ func (a *App) handleExportServer(w http.ResponseWriter, r *http.Request) {
 	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.export", sv.ID, map[string]any{"name": sv.Name})
 }
 
+// handleClientPack streams a zip of the mod jars a client needs to join this
+// server: all "mod" add-ons except server-only ones (environment == "server").
+// Uploaded mods with unknown environment are included to be safe.
+func (a *App) handleClientPack(w http.ResponseWriter, r *http.Request) {
+	sv := a.loadServer(w, r)
+	if sv == nil {
+		return
+	}
+	if sv.Loader != "fabric" && sv.Loader != "forge" {
+		writeErr(w, http.StatusBadRequest, "client mod packs are only available for Fabric/Forge servers")
+		return
+	}
+	addons, _ := a.Store.ListAddons(r.Context(), sv.ID)
+	dir := a.Storage.ServerDir(sv.ID)
+
+	var included []models.Addon
+	for _, ad := range addons {
+		if ad.Kind != "mod" || ad.Environment == "server" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, addonSubdir(sv.Loader, ad.Kind), ad.Filename)); err == nil {
+			included = append(included, ad)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-client-mods.zip"`, safeName(sv.Name)))
+
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+
+	// A short readme so the recipient knows what to do.
+	readme := fmt.Sprintf(
+		"%s — client mods\nLoader: %s %s\nMinecraft: %s\n\nPlace the contents of the mods/ folder into your\n.minecraft/mods directory (use the matching loader profile).\n",
+		sv.Name, sv.Loader, sv.LoaderVersion, sv.MCVersion)
+	if rw, err := zw.Create("README.txt"); err == nil {
+		rw.Write([]byte(readme))
+	}
+	for _, ad := range included {
+		src := filepath.Join(dir, addonSubdir(sv.Loader, ad.Kind), ad.Filename)
+		_ = addFileToZip(zw, src, "mods/"+ad.Filename)
+	}
+	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.client-pack", sv.ID,
+		map[string]any{"name": sv.Name, "mods": len(included)})
+}
+
 // handleImportServer reads an uploaded .mcsp file, recreates the server,
 // re-downloads the core, and unpacks the bundled addons.
 func (a *App) handleImportServer(w http.ResponseWriter, r *http.Request) {

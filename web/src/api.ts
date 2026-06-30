@@ -48,6 +48,14 @@ export interface ModResult {
   downloads: number;
   iconUrl: string;
   kind: string;
+  categories: string[];
+  environment: string;
+}
+
+export interface ModCategory {
+  name: string;
+  projectType: string;
+  header: string;
 }
 
 export interface Addon {
@@ -57,6 +65,7 @@ export interface Addon {
   filename: string;
   kind: string;
   sourceUrl: string;
+  environment: string;
   enabled: boolean;
   sizeBytes: number;
   createdAt: string;
@@ -128,7 +137,13 @@ export const api = {
     request<{ status: string }>("POST", "/api/account", { username, password }),
 
   dashboard: () => request<DashboardData>("GET", "/api/dashboard"),
-  audit: (limit = 100) => request<AuditEntry[]>("GET", `/api/audit?limit=${limit}`),
+  audit: (limit = 50, offset = 0) =>
+    request<{ entries: AuditEntry[]; total: number; offset: number }>(
+      "GET",
+      `/api/audit?limit=${limit}&offset=${offset}`
+    ),
+  clearAudit: (days = 0) =>
+    request<{ removed: number }>("DELETE", `/api/audit?days=${days}`),
 
   loaders: () => request<string[]>("GET", "/api/loaders"),
   versions: (loader: string) => request<string[]>("GET", `/api/loaders/${loader}/versions`),
@@ -159,13 +174,31 @@ export const api = {
     request<unknown>("DELETE", `/api/servers/${id}/addons/${addonId}`),
 
   modSources: () => request<string[]>("GET", "/api/mod-sources"),
-  searchMods: (id: string, source: string, q: string) =>
-    request<{ kind: string; results: ModResult[] }>(
+  modCategories: (id: string) => request<ModCategory[]>("GET", `/api/servers/${id}/mods/categories`),
+  searchMods: (id: string, source: string, q: string, category = "", offset = 0) =>
+    request<{ kind: string; results: ModResult[]; total: number; offset: number }>(
       "GET",
-      `/api/servers/${id}/mods/search?source=${source}&q=${encodeURIComponent(q)}`
+      `/api/servers/${id}/mods/search?source=${source}&q=${encodeURIComponent(q)}&category=${encodeURIComponent(
+        category
+      )}&offset=${offset}`
     ),
-  installMod: (id: string, body: { source: string; projectId: string; name: string }) =>
-    request<Addon>("POST", `/api/servers/${id}/mods/install`, body),
+  installMod: (
+    id: string,
+    body: { source: string; projectId: string; name: string; environment?: string }
+  ) => request<Addon>("POST", `/api/servers/${id}/mods/install`, body),
+
+  searchResourcePacks: (id: string, q: string, offset = 0) =>
+    request<{ results: ModResult[]; total: number; offset: number }>(
+      "GET",
+      `/api/servers/${id}/resourcepacks/search?q=${encodeURIComponent(q)}&offset=${offset}`
+    ),
+  setResourcePack: (
+    id: string,
+    body: { projectId?: string; name?: string; url?: string; sha1?: string; require?: boolean }
+  ) => request<Server>("POST", `/api/servers/${id}/resourcepack`, body),
+  clearResourcePack: (id: string) => request<Server>("DELETE", `/api/servers/${id}/resourcepack`),
+
+  clientPackUrl: (id: string) => `/api/servers/${id}/client-pack?token=${token.get()}`,
 
   importServer: (file: File) => {
     const fd = new FormData();

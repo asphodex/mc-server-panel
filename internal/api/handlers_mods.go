@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"mc-server-panel/internal/models"
 	"mc-server-panel/internal/registry"
@@ -11,6 +12,25 @@ import (
 
 func (a *App) handleModSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a.Mods.Sources())
+}
+
+// handleModCategories returns the selectable content categories for a server's
+// project type (mod/plugin/datapack).
+func (a *App) handleModCategories(w http.ResponseWriter, r *http.Request) {
+	sv := a.loadServer(w, r)
+	if sv == nil {
+		return
+	}
+	filter := registry.FilterFor(sv.Loader, sv.MCVersion)
+	cats, err := a.Mods.Categories(r.Context(), filter.ProjType)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if cats == nil {
+		cats = []registry.Category{}
+	}
+	writeJSON(w, http.StatusOK, cats)
 }
 
 // handleSearchMods searches a distribution platform for content compatible with
@@ -22,17 +42,21 @@ func (a *App) handleSearchMods(w http.ResponseWriter, r *http.Request) {
 	}
 	source := r.URL.Query().Get("source")
 	query := r.URL.Query().Get("q")
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	filter := registry.FilterFor(sv.Loader, sv.MCVersion)
+	filter.Category = r.URL.Query().Get("category")
 
-	results, err := a.Mods.Search(r.Context(), source, query, filter)
+	page, err := a.Mods.Search(r.Context(), source, query, filter, offset)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if results == nil {
-		results = []registry.ModResult{}
+	if page.Results == nil {
+		page.Results = []registry.ModResult{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"kind": filter.Kind, "results": results})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"kind": filter.Kind, "results": page.Results, "total": page.Total, "offset": page.Offset,
+	})
 }
 
 // handleInstallMod resolves and downloads a project into the server, recording
@@ -43,10 +67,11 @@ func (a *App) handleInstallMod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Source    string `json:"source"`
-		ProjectID string `json:"projectId"`
-		FileID    string `json:"fileId"`
-		Name      string `json:"name"`
+		Source      string `json:"source"`
+		ProjectID   string `json:"projectId"`
+		FileID      string `json:"fileId"`
+		Name        string `json:"name"`
+		Environment string `json:"environment"`
 	}
 	if err := readJSON(r, &in); err != nil || in.ProjectID == "" {
 		writeErr(w, http.StatusBadRequest, "source and projectId are required")
@@ -72,7 +97,7 @@ func (a *App) handleInstallMod(w http.ResponseWriter, r *http.Request) {
 	addon := &models.Addon{
 		ID: newID(), ServerID: sv.ID, Name: firstNonEmpty(in.Name, resolved.Filename),
 		Filename: resolved.Filename, Kind: filter.Kind, SourceURL: resolved.URL,
-		Enabled: true, SizeBytes: size,
+		Environment: in.Environment, Enabled: true, SizeBytes: size,
 	}
 	if err := a.Store.CreateAddon(r.Context(), addon); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -82,4 +107,104 @@ func (a *App) handleInstallMod(w http.ResponseWriter, r *http.Request) {
 		map[string]any{"name": addon.Name, "source": in.Source, "kind": filter.Kind})
 	a.Bus.Publish("notification", map[string]any{"level": "success", "title": "Installed " + addon.Name})
 	writeJSON(w, http.StatusCreated, addon)
+}
+
+// handleSearchResourcePacks browses Modrinth resource packs compatible with the
+// server's Minecraft version (resource packs are loader-independent).
+func (a *App) handleSearchResourcePacks(w http.ResponseWriter, r *http.Request) {
+	sv := a.loadServer(w, r)
+	if sv == nil {
+		return
+	}
+	query := r.URL.Query().Get("q")
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	filter := registry.FilterForResourcePack(sv.MCVersion)
+	page, err := a.Mods.Search(r.Context(), "modrinth", query, filter, offset)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if page.Results == nil {
+		page.Results = []registry.ModResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": page.Results, "total": page.Total, "offset": page.Offset})
+}
+
+// handleSetResourcePack applies a server resource pack. Either a Modrinth
+// projectId (resolved to a URL + sha1) or a custom url/sha1 may be supplied.
+// The settings are written into server.properties so clients receive the pack.
+func (a *App) handleSetResourcePack(w http.ResponseWriter, r *http.Request) {
+	sv := a.loadServer(w, r)
+	if sv == nil {
+		return
+	}
+	var in struct {
+		ProjectID string `json:"projectId"`
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		Sha1      string `json:"sha1"`
+		Require   bool   `json:"require"`
+		Prompt    string `json:"prompt"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	url, sha1, name := in.URL, in.Sha1, in.Name
+	if in.ProjectID != "" {
+		filter := registry.FilterForResourcePack(sv.MCVersion)
+		resolved, err := a.Mods.Resolve(r.Context(), "modrinth", in.ProjectID, "", filter)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		url, sha1 = resolved.URL, resolved.Sha1
+		if name == "" {
+			name = resolved.Filename
+		}
+	}
+	if url == "" {
+		writeErr(w, http.StatusBadRequest, "projectId or url is required")
+		return
+	}
+	if sv.Properties == nil {
+		sv.Properties = map[string]string{}
+	}
+	sv.Properties["resource-pack"] = url
+	sv.Properties["resource-pack-sha1"] = sha1
+	sv.Properties["require-resource-pack"] = boolStr(in.Require)
+	if in.Prompt != "" {
+		sv.Properties["resource-pack-prompt"] = in.Prompt
+	}
+	if err := a.persistServerProps(r, sv); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.resourcepack.set", sv.ID, map[string]any{"name": name})
+	a.Bus.Publish("notification", map[string]any{"level": "success", "title": "Resource pack applied"})
+	writeJSON(w, http.StatusOK, sv)
+}
+
+// handleClearResourcePack removes the configured server resource pack.
+func (a *App) handleClearResourcePack(w http.ResponseWriter, r *http.Request) {
+	sv := a.loadServer(w, r)
+	if sv == nil {
+		return
+	}
+	for _, k := range []string{"resource-pack", "resource-pack-sha1", "require-resource-pack", "resource-pack-prompt"} {
+		delete(sv.Properties, k)
+	}
+	if err := a.persistServerProps(r, sv); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.resourcepack.clear", sv.ID, nil)
+	writeJSON(w, http.StatusOK, sv)
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
 }
