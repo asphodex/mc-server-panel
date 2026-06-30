@@ -57,6 +57,7 @@ type World struct {
 	Name      string    `json:"name"`
 	MCVersion string    `json:"mcVersion"`
 	Source    string    `json:"source"` // upload, download, generated, cloned
+	Seed      string    `json:"seed"`
 	SizeBytes int64     `json:"sizeBytes"`
 	Notes     string    `json:"notes"`
 	CreatedAt time.Time `json:"createdAt"`

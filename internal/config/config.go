@@ -16,6 +16,7 @@ type Config struct {
 	AdminUser     string
 	AdminPassword string
 	JavaBin       string
+	CurseForgeKey string
 }
 
 // Load reads configuration from the environment. If a .env file exists in the
@@ -31,6 +32,7 @@ func Load() *Config {
 		AdminUser:     env("ADMIN_USER", "admin"),
 		AdminPassword: env("ADMIN_PASSWORD", "admin"),
 		JavaBin:       env("JAVA_BIN", "java"),
+		CurseForgeKey: env("CURSEFORGE_API_KEY", ""),
 	}
 	return c
 }

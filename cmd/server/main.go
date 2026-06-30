@@ -18,6 +18,7 @@ import (
 	"mc-server-panel/internal/db"
 	"mc-server-panel/internal/events"
 	"mc-server-panel/internal/providers"
+	"mc-server-panel/internal/registry"
 	"mc-server-panel/internal/runner"
 	"mc-server-panel/internal/storage"
 	"mc-server-panel/internal/store"
@@ -53,6 +54,7 @@ func main() {
 		Auth:      auth.New(database.Pool, cfg.JWTSecret, cfg.AdminUser, cfg.AdminPassword),
 		Runner:    runner.NewManager(cfg.JavaBin, bus),
 		Providers: providers.NewRegistry(),
+		Mods:      registry.New(cfg.CurseForgeKey),
 		Storage:   st,
 		Bus:       bus,
 		Audit:     audit.New(database.Pool, bus),

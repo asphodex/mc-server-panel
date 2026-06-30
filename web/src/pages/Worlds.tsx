@@ -48,6 +48,7 @@ export default function Worlds() {
                   <div style={{ fontWeight: 600 }}>{w.name}</div>
                   <div className="muted">
                     {w.mcVersion && `MC ${w.mcVersion} · `}{fmtBytes(w.sizeBytes)} · added {fmtTime(w.createdAt)}
+                    {w.seed && ` · seed ${w.seed}`}
                     {w.notes && ` · ${w.notes}`}
                   </div>
                 </div>
@@ -71,6 +72,7 @@ function AddWorldModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
   const [mode, setMode] = useState<"empty" | "download" | "import">("empty");
   const [downloadUrl, setDownloadUrl] = useState("");
   const [importPath, setImportPath] = useState("");
+  const [seed, setSeed] = useState("");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -85,6 +87,7 @@ function AddWorldModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
         name,
         mcVersion,
         notes,
+        seed: mode === "empty" ? seed : "",
         downloadUrl: mode === "download" ? downloadUrl : "",
         importPath: mode === "import" ? importPath : "",
       });
@@ -127,6 +130,12 @@ function AddWorldModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
         <div className="field">
           <label>Server-side path (e.g. mounted USB / media)</label>
           <input value={importPath} onChange={(e) => setImportPath(e.target.value)} placeholder="/media/usb/world" />
+        </div>
+      )}
+      {mode === "empty" && (
+        <div className="field">
+          <label>Generation seed (optional)</label>
+          <input value={seed} onChange={(e) => setSeed(e.target.value)} placeholder="e.g. 1785852800490497919 or any text" />
         </div>
       )}
       <div className="field">

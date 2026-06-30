@@ -30,6 +30,7 @@ func (a *App) handleCreateWorld(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name"`
 		MCVersion   string `json:"mcVersion"`
 		Source      string `json:"source"`
+		Seed        string `json:"seed"`
 		Notes       string `json:"notes"`
 		DownloadURL string `json:"downloadUrl"`
 		ImportPath  string `json:"importPath"` // server-side path (removable media)
@@ -47,6 +48,7 @@ func (a *App) handleCreateWorld(w http.ResponseWriter, r *http.Request) {
 		Name:      body.Name,
 		MCVersion: body.MCVersion,
 		Source:    firstNonEmpty(body.Source, "generated"),
+		Seed:      body.Seed,
 		Notes:     body.Notes,
 	}
 	dir := a.Storage.WorldDir(world.ID)
@@ -118,6 +120,15 @@ func (a *App) applyWorld(ctx context.Context, sv *models.Server, worldID string)
 	}
 	if err := copyDir(a.Storage.WorldDir(world.ID), target); err != nil {
 		return err
+	}
+	// A registry world may carry a generation seed; apply it so an empty world
+	// is generated deterministically on first run.
+	if world.Seed != "" {
+		if sv.Properties == nil {
+			sv.Properties = map[string]string{}
+		}
+		sv.Properties["level-seed"] = world.Seed
+		_ = a.Store.UpdateServer(ctx, sv)
 	}
 	return nil
 }

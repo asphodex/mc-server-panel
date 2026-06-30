@@ -27,6 +27,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-please-change-this-secret}
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      CURSEFORGE_API_KEY: ${CURSEFORGE_API_KEY:-}
     ports:
       # Panel UI/API.
       - "${PANEL_PORT:-8080}:8080"

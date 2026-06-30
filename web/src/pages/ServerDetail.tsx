@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, Server, Addon, World } from "../api";
+import { api, Server, Addon, World, ModResult } from "../api";
 import { subscribeConsole } from "../api";
 import { useApp } from "../store";
-import { StatusBadge, loaderIcon, fmtUptime, fmtBytes, Spinner, Empty } from "../lib";
+import { StatusBadge, loaderIcon, fmtUptime, fmtBytes, Spinner, Empty, Modal } from "../lib";
 
 const TABS = ["Console", "Properties", "Add-ons", "Core & World", "Settings"];
 
@@ -240,9 +240,11 @@ function PropertiesTab({ server, onSaved }: { server: Server; onSaved: () => voi
 function AddonsTab({ server }: { server: Server }) {
   const { pushToast } = useApp();
   const [addons, setAddons] = useState<Addon[]>([]);
+  const [browse, setBrowse] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const isMod = server.loader === "fabric" || server.loader === "forge";
-  const kind = isMod ? "mod" : "plugin";
+  const isVanilla = server.loader === "vanilla";
+  const kind = isMod ? "mod" : isVanilla ? "datapack" : "plugin";
 
   async function load() {
     setAddons(await api.addons(server.id));
@@ -274,12 +276,15 @@ function AddonsTab({ server }: { server: Server }) {
     <div className="glass card">
       <div className="toolbar" style={{ marginBottom: 16 }}>
         <div>
-          <div style={{ fontWeight: 600 }}>{isMod ? "Mods" : "Plugins"}</div>
-          <div className="muted">{isMod ? "Fabric/Forge mods" : "Bukkit/Paper plugins"} are packed into exports.</div>
+          <div style={{ fontWeight: 600 }}>{isMod ? "Mods" : isVanilla ? "Data packs" : "Plugins"}</div>
+          <div className="muted">
+            {isMod ? "Fabric/Forge mods" : isVanilla ? "Vanilla data packs" : "Bukkit/Paper plugins"} are packed into exports.
+          </div>
         </div>
         <div className="spacer" />
-        <input type="file" accept=".jar" ref={fileRef} onChange={upload} hidden />
-        <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>+ Upload {kind}</button>
+        <input type="file" accept=".jar,.zip" ref={fileRef} onChange={upload} hidden />
+        <button className="btn" onClick={() => fileRef.current?.click()}>⤓ Upload</button>
+        <button className="btn btn-primary" onClick={() => setBrowse(true)}>🔍 Browse {kind}s</button>
       </div>
       {addons.length === 0 ? (
         <Empty icon="🧩" text={`No ${kind}s installed yet.`} />
@@ -298,7 +303,141 @@ function AddonsTab({ server }: { server: Server }) {
           ))}
         </div>
       )}
+      {browse && (
+        <BrowseModsModal
+          server={server}
+          kind={kind}
+          onClose={() => setBrowse(false)}
+          onInstalled={load}
+        />
+      )}
     </div>
+  );
+}
+
+function BrowseModsModal({
+  server,
+  kind,
+  onClose,
+  onInstalled,
+}: {
+  server: Server;
+  kind: string;
+  onClose: () => void;
+  onInstalled: () => void;
+}) {
+  const { pushToast } = useApp();
+  const [sources, setSources] = useState<string[]>(["modrinth"]);
+  const [source, setSource] = useState("modrinth");
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<ModResult[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [installing, setInstalling] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.modSources().then((s) => {
+      setSources(s);
+      setSource(s[0] || "modrinth");
+    });
+  }, []);
+
+  async function search() {
+    setLoading(true);
+    try {
+      const res = await api.searchMods(server.id, source, q);
+      setResults(res.results);
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Search failed", msg: ex.message });
+      setResults([]);
+    } finally {
+      setLoading(false);
+    }
+  }
+  // Initial + on source change: show popular results.
+  useEffect(() => {
+    search();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source]);
+
+  async function install(m: ModResult) {
+    setInstalling(m.projectId);
+    try {
+      await api.installMod(server.id, { source: m.source, projectId: m.projectId, name: m.name });
+      pushToast({ level: "success", title: `Installed ${m.name}` });
+      onInstalled();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Install failed", msg: ex.message });
+    } finally {
+      setInstalling(null);
+    }
+  }
+
+  return (
+    <Modal
+      title={`Browse ${kind}s · ${server.loader} ${server.mcVersion}`}
+      onClose={onClose}
+      wide
+    >
+      <div className="toolbar" style={{ marginBottom: 14 }}>
+        {sources.length > 1 && (
+          <div className="tabs" style={{ marginBottom: 0 }}>
+            {sources.map((s) => (
+              <button key={s} className={`tab ${source === s ? "active" : ""}`} onClick={() => setSource(s)}>
+                {s === "modrinth" ? "Modrinth" : "CurseForge"}
+              </button>
+            ))}
+          </div>
+        )}
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && search()}
+          placeholder={`Search ${kind}s compatible with ${server.mcVersion}…`}
+          autoFocus
+        />
+        <button className="btn btn-primary" onClick={search} disabled={loading}>
+          {loading ? <Spinner /> : "Search"}
+        </button>
+      </div>
+      <div className="muted" style={{ marginBottom: 10 }}>
+        Results are filtered to <b>{server.loader}</b> + <b>{server.mcVersion}</b>. One click downloads & installs.
+      </div>
+      <div style={{ maxHeight: "52vh", overflowY: "auto" }}>
+        {loading ? (
+          <div className="center-load" style={{ height: 160 }}><Spinner /></div>
+        ) : results.length === 0 ? (
+          <Empty icon="🔍" text="No results — try another search term." />
+        ) : (
+          <div className="list">
+            {results.map((m) => (
+              <div className="list-row" key={m.source + m.projectId}>
+                {m.iconUrl ? (
+                  <img src={m.iconUrl} width={38} height={38} style={{ borderRadius: 9, objectFit: "cover" }} />
+                ) : (
+                  <span style={{ fontSize: 22 }}>🧩</span>
+                )}
+                <div className="grow" style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {m.name} <span className="muted" style={{ fontWeight: 400 }}>by {m.author}</span>
+                  </div>
+                  <div className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {m.description}
+                  </div>
+                  <div className="muted">⬇ {m.downloads.toLocaleString()}</div>
+                </div>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => install(m)}
+                  disabled={installing === m.projectId}
+                >
+                  {installing === m.projectId ? <Spinner /> : "Install"}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }
 

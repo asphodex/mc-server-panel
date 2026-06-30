@@ -12,6 +12,7 @@ import (
 	"mc-server-panel/internal/config"
 	"mc-server-panel/internal/events"
 	"mc-server-panel/internal/providers"
+	"mc-server-panel/internal/registry"
 	"mc-server-panel/internal/runner"
 	"mc-server-panel/internal/storage"
 	"mc-server-panel/internal/store"
@@ -24,6 +25,7 @@ type App struct {
 	Auth      *auth.Service
 	Runner    *runner.Manager
 	Providers *providers.Registry
+	Mods      *registry.Registry
 	Storage   *storage.Storage
 	Bus       *events.Bus
 	Audit     *audit.Logger
@@ -67,6 +69,10 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /api/servers/{id}/addons", a.handleListAddons)
 	api.HandleFunc("POST /api/servers/{id}/addons", a.handleUploadAddon)
 	api.HandleFunc("DELETE /api/servers/{id}/addons/{addonId}", a.handleDeleteAddon)
+
+	api.HandleFunc("GET /api/mod-sources", a.handleModSources)
+	api.HandleFunc("GET /api/servers/{id}/mods/search", a.handleSearchMods)
+	api.HandleFunc("POST /api/servers/{id}/mods/install", a.handleInstallMod)
 
 	api.HandleFunc("POST /api/import", a.handleImportServer)
 

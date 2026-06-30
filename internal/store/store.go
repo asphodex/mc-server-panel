@@ -116,7 +116,7 @@ func scanServer(row scanner) (*models.Server, error) {
 
 func (s *Store) ListWorlds(ctx context.Context) ([]models.World, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id,name,mc_version,source,size_bytes,notes,created_at FROM worlds ORDER BY created_at DESC`)
+		`SELECT id,name,mc_version,source,seed,size_bytes,notes,created_at FROM worlds ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (s *Store) ListWorlds(ctx context.Context) ([]models.World, error) {
 	var out []models.World
 	for rows.Next() {
 		var w models.World
-		if err := rows.Scan(&w.ID, &w.Name, &w.MCVersion, &w.Source, &w.SizeBytes, &w.Notes, &w.CreatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.Name, &w.MCVersion, &w.Source, &w.Seed, &w.SizeBytes, &w.Notes, &w.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -135,8 +135,8 @@ func (s *Store) ListWorlds(ctx context.Context) ([]models.World, error) {
 func (s *Store) GetWorld(ctx context.Context, id string) (*models.World, error) {
 	var w models.World
 	err := s.pool.QueryRow(ctx,
-		`SELECT id,name,mc_version,source,size_bytes,notes,created_at FROM worlds WHERE id=$1`, id).
-		Scan(&w.ID, &w.Name, &w.MCVersion, &w.Source, &w.SizeBytes, &w.Notes, &w.CreatedAt)
+		`SELECT id,name,mc_version,source,seed,size_bytes,notes,created_at FROM worlds WHERE id=$1`, id).
+		Scan(&w.ID, &w.Name, &w.MCVersion, &w.Source, &w.Seed, &w.SizeBytes, &w.Notes, &w.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -145,8 +145,8 @@ func (s *Store) GetWorld(ctx context.Context, id string) (*models.World, error) 
 
 func (s *Store) CreateWorld(ctx context.Context, w *models.World) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO worlds(id,name,mc_version,source,size_bytes,notes) VALUES($1,$2,$3,$4,$5,$6)`,
-		w.ID, w.Name, w.MCVersion, w.Source, w.SizeBytes, w.Notes)
+		`INSERT INTO worlds(id,name,mc_version,source,seed,size_bytes,notes) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+		w.ID, w.Name, w.MCVersion, w.Source, w.Seed, w.SizeBytes, w.Notes)
 	return err
 }
 

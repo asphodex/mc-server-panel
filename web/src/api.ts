@@ -32,9 +32,22 @@ export interface World {
   name: string;
   mcVersion: string;
   source: string;
+  seed: string;
   sizeBytes: number;
   notes: string;
   createdAt: string;
+}
+
+export interface ModResult {
+  source: string;
+  projectId: string;
+  slug: string;
+  name: string;
+  description: string;
+  author: string;
+  downloads: number;
+  iconUrl: string;
+  kind: string;
 }
 
 export interface Addon {
@@ -144,6 +157,15 @@ export const api = {
     request<Addon>("POST", `/api/servers/${id}/addons?kind=${kind}`, { downloadUrl, name }),
   deleteAddon: (id: string, addonId: string) =>
     request<unknown>("DELETE", `/api/servers/${id}/addons/${addonId}`),
+
+  modSources: () => request<string[]>("GET", "/api/mod-sources"),
+  searchMods: (id: string, source: string, q: string) =>
+    request<{ kind: string; results: ModResult[] }>(
+      "GET",
+      `/api/servers/${id}/mods/search?source=${source}&q=${encodeURIComponent(q)}`
+    ),
+  installMod: (id: string, body: { source: string; projectId: string; name: string }) =>
+    request<Addon>("POST", `/api/servers/${id}/mods/install`, body),
 
   importServer: (file: File) => {
     const fd = new FormData();
