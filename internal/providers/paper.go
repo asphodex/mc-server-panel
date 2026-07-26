@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 )
 
-// paper resolves PaperMC (and forks via the same v2 API shape) server jars.
+// paper resolves PaperMC server jars via the Fill v3 API (the old
+// api.papermc.io v2 API is deprecated and rejects requests).
 type paper struct {
 	client  *http.Client
 	cache   *cache
@@ -21,55 +23,65 @@ func (p *paper) Versions(ctx context.Context) ([]string, error) {
 		return c.([]string), nil
 	}
 	var resp struct {
-		Versions []string `json:"versions"`
+		// Versions are grouped by family ("1.21" -> ["1.21.8", ...]); each
+		// group's list is newest-first.
+		Versions map[string][]string `json:"versions"`
 	}
-	url := fmt.Sprintf("https://api.papermc.io/v2/projects/%s", p.project)
+	url := fmt.Sprintf("https://fill.papermc.io/v3/projects/%s", p.project)
 	if err := getJSON(ctx, p.client, url, &resp); err != nil {
 		return nil, err
 	}
-	// API returns oldest-first; reverse for newest-first.
-	out := make([]string, len(resp.Versions))
-	for i, v := range resp.Versions {
-		out[len(resp.Versions)-1-i] = v
+	groups := make([]string, 0, len(resp.Versions))
+	for g := range resp.Versions {
+		groups = append(groups, g)
+	}
+	sort.Sort(sort.Reverse(versionSlice(groups)))
+	var out []string
+	for _, g := range groups {
+		out = append(out, resp.Versions[g]...)
 	}
 	p.cache.set(key, out)
 	return out, nil
 }
 
 func (p *paper) Resolve(ctx context.Context, mcVersion, loaderVersion string) (*DownloadResult, error) {
-	var builds struct {
-		Builds []struct {
-			Build     int    `json:"build"`
-			Channel   string `json:"channel"`
-			Downloads struct {
-				Application struct {
-					Name string `json:"name"`
-				} `json:"application"`
-			} `json:"downloads"`
-		} `json:"builds"`
+	var builds []struct {
+		ID        int    `json:"id"`
+		Channel   string `json:"channel"`
+		Downloads map[string]struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"downloads"`
 	}
-	url := fmt.Sprintf("https://api.papermc.io/v2/projects/%s/versions/%s/builds", p.project, mcVersion)
+	url := fmt.Sprintf("https://fill.papermc.io/v3/projects/%s/versions/%s/builds", p.project, mcVersion)
 	if err := getJSON(ctx, p.client, url, &builds); err != nil {
 		return nil, err
 	}
-	if len(builds.Builds) == 0 {
+	if len(builds) == 0 {
 		return nil, fmt.Errorf("no %s builds for %s", p.project, mcVersion)
 	}
-	// Pick latest build (prefer default/stable channel).
-	chosen := builds.Builds[len(builds.Builds)-1]
-	for i := len(builds.Builds) - 1; i >= 0; i-- {
-		if builds.Builds[i].Channel == "default" {
-			chosen = builds.Builds[i]
+	// Builds are newest-first; pick the newest stable one if available.
+	chosen := builds[0]
+	for _, b := range builds {
+		if b.Channel == "STABLE" {
+			chosen = b
 			break
 		}
 	}
-	jar := chosen.Downloads.Application.Name
-	dl := fmt.Sprintf("https://api.papermc.io/v2/projects/%s/versions/%s/builds/%d/downloads/%s",
-		p.project, mcVersion, chosen.Build, jar)
+	dl, ok := chosen.Downloads["server:default"]
+	if !ok {
+		for _, d := range chosen.Downloads {
+			dl = d
+			break
+		}
+	}
+	if dl.URL == "" {
+		return nil, fmt.Errorf("%s build %d for %s has no server download", p.project, chosen.ID, mcVersion)
+	}
 	return &DownloadResult{
-		URL:           dl,
-		Filename:      jar,
-		LoaderVersion: fmt.Sprintf("%d", chosen.Build),
+		URL:           dl.URL,
+		Filename:      dl.Name,
+		LoaderVersion: fmt.Sprintf("%d", chosen.ID),
 	}, nil
 }
 

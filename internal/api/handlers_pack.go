@@ -81,8 +81,8 @@ func (a *App) handleClientPack(w http.ResponseWriter, r *http.Request) {
 	if sv == nil {
 		return
 	}
-	if sv.Loader != "fabric" && sv.Loader != "forge" {
-		writeErr(w, http.StatusBadRequest, "client mod packs are only available for Fabric/Forge servers")
+	if !modLoader(sv.Loader) {
+		writeErr(w, http.StatusBadRequest, "client mod packs are only available for Fabric/Forge/NeoForge servers")
 		return
 	}
 	addons, _ := a.Store.ListAddons(r.Context(), sv.ID)

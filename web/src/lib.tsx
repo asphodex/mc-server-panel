@@ -28,6 +28,7 @@ const LOADER_ICONS: Record<string, string> = {
   purpur: "🟪",
   fabric: "🧵",
   forge: "🔨",
+  neoforge: "🦊",
 };
 export function loaderIcon(l: string): string {
   return LOADER_ICONS[l] || "🧩";

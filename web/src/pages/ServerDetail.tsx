@@ -109,11 +109,16 @@ function ConsoleTab({ id, running }: { id: string; running: boolean }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const { pushToast } = useApp();
 
+  // Re-subscribe when the server (re)starts or stops so we attach to the right
+  // stream. The backend sends a reset marker at the start of each connection
+  // carrying a full snapshot, so we clear on that — not on every status change —
+  // which keeps crash logs visible after a crash instead of wiping them.
   useEffect(() => {
-    setLines([]);
-    const unsub = subscribeConsole(id, (line) => {
-      setLines((prev) => [...prev.slice(-800), line]);
-    });
+    const unsub = subscribeConsole(
+      id,
+      (line) => setLines((prev) => [...prev.slice(-800), line]),
+      () => setLines([])
+    );
     return unsub;
   }, [id, running]);
 
@@ -243,7 +248,7 @@ function AddonsTab({ server }: { server: Server }) {
   const [addons, setAddons] = useState<Addon[]>([]);
   const [browse, setBrowse] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const isMod = server.loader === "fabric" || server.loader === "forge";
+  const isMod = ["fabric", "forge", "neoforge"].includes(server.loader);
   const isVanilla = server.loader === "vanilla";
   const kind = isMod ? "mod" : isVanilla ? "datapack" : "plugin";
 
@@ -279,7 +284,7 @@ function AddonsTab({ server }: { server: Server }) {
         <div>
           <div style={{ fontWeight: 600 }}>{isMod ? "Mods" : isVanilla ? "Data packs" : "Plugins"}</div>
           <div className="muted">
-            {isMod ? "Fabric/Forge mods" : isVanilla ? "Vanilla data packs" : "Bukkit/Paper plugins"} are packed into exports.
+            {isMod ? "Loader mods" : isVanilla ? "Vanilla data packs" : "Bukkit/Paper plugins"} are packed into exports.
           </div>
         </div>
         <div className="spacer" />

@@ -41,6 +41,41 @@ func Merge(user map[string]string) map[string]string {
 	return out
 }
 
+// Read parses <dir>/server.properties into a map. Returns nil if the file is
+// missing or empty.
+func Read(dir string) map[string]string {
+	data, err := os.ReadFile(dir + "/server.properties")
+	if err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if i := strings.IndexByte(line, '='); i > 0 {
+			out[line[:i]] = line[i+1:]
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// Effective returns the properties a server actually runs with: the on-disk
+// server.properties (which both the panel and Minecraft itself rewrite) wins
+// over stored overrides, which win over defaults. This keeps what the UI shows
+// consistent with the file even before the user ever saved anything.
+func Effective(dir string, stored map[string]string) map[string]string {
+	m := Merge(stored)
+	for k, v := range Read(dir) {
+		m[k] = v
+	}
+	return m
+}
+
 // Write renders the merged properties to <dir>/server.properties, forcing the
 // given port and world (level-name) so the runtime matches the panel config.
 func Write(dir string, props map[string]string, port int, levelName string) error {

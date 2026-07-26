@@ -34,6 +34,9 @@ func (a *App) handleGetServer(w http.ResponseWriter, r *http.Request) {
 	}
 	sv.Status = a.Runner.Status(sv.ID)
 	sv.Metric = a.Runner.Metric(sv.ID)
+	// Surface the effective on-disk properties so the UI's first render matches
+	// what the server actually uses (defaults included), not just DB overrides.
+	sv.Properties = mcprops.Effective(a.Storage.ServerDir(sv.ID), sv.Properties)
 	writeJSON(w, http.StatusOK, sv)
 }
 
@@ -303,13 +306,24 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	ch, backlog := a.Runner.Subscribe(r.Context(), id)
+
+	// Tell the client this is a fresh snapshot so it replaces its buffer; this
+	// keeps the view consistent across (re)connects without losing crash logs.
+	fmt.Fprint(w, "data: {\"reset\":true}\n\n")
 	for _, line := range backlog {
 		fmt.Fprintf(w, "data: %s\n\n", jsonLine(line))
 	}
 	flusher.Flush()
+
 	if ch == nil {
-		fmt.Fprintf(w, "data: %s\n\n", jsonLine("[server not running]"))
-		flusher.Flush()
+		// Not running: show the retained logs (a crash trace stays visible). Hold
+		// the connection open until the client disconnects so EventSource doesn't
+		// reconnect-loop and re-print a "not running" line.
+		if len(backlog) == 0 {
+			fmt.Fprintf(w, "data: %s\n\n", jsonLine("[server not running]"))
+			flusher.Flush()
+		}
+		<-r.Context().Done()
 		return
 	}
 	for {
@@ -318,6 +332,10 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			return
 		case line, ok := <-ch:
 			if !ok {
+				// Process exited while streaming. Keep the connection open so the
+				// final lines stay on screen; the client re-subscribes on the
+				// status change to render the retained snapshot.
+				<-r.Context().Done()
 				return
 			}
 			fmt.Fprintf(w, "data: %s\n\n", jsonLine(line))

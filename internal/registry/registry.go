@@ -43,7 +43,7 @@ type ResolvedFile struct {
 
 // Filter expresses the compatibility constraints derived from a server.
 type Filter struct {
-	Loader    string   // server loader: fabric, forge, paper, purpur, vanilla
+	Loader    string   // server loader: fabric, forge, neoforge, paper, purpur, vanilla
 	MCVersion string   // game version, e.g. 1.21.1
 	Kind      string   // mod | plugin | datapack (what we store the result as)
 	ProjType  string   // Modrinth project_type
@@ -61,6 +61,8 @@ func FilterFor(loader, mcVersion string) Filter {
 		f.Kind, f.ProjType, f.Cats, f.CFClassID, f.CFLoader = "mod", "mod", []string{"fabric"}, 6, 4
 	case "forge":
 		f.Kind, f.ProjType, f.Cats, f.CFClassID, f.CFLoader = "mod", "mod", []string{"forge"}, 6, 1
+	case "neoforge":
+		f.Kind, f.ProjType, f.Cats, f.CFClassID, f.CFLoader = "mod", "mod", []string{"neoforge"}, 6, 6
 	case "paper":
 		f.Kind, f.ProjType, f.Cats, f.CFClassID = "plugin", "plugin", []string{"paper", "spigot", "bukkit", "folia"}, 5
 	case "purpur":

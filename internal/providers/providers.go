@@ -21,7 +21,7 @@ type DownloadResult struct {
 // Provider resolves Minecraft versions and core download URLs from an upstream
 // distribution source.
 type Provider interface {
-	// ID is the loader key (vanilla, paper, fabric, forge, purpur).
+	// ID is the loader key (vanilla, paper, fabric, forge, neoforge, purpur).
 	ID() string
 	// Versions returns the list of available Minecraft game versions, newest first.
 	Versions(ctx context.Context) ([]string, error)
@@ -50,6 +50,7 @@ func NewRegistry() *Registry {
 	r.register(&purpur{client: client, cache: c})
 	r.register(&fabric{client: client, cache: c})
 	r.register(&forge{client: client, cache: c})
+	r.register(&neoforge{client: client, cache: c})
 	return r
 }
 
@@ -57,7 +58,7 @@ func (r *Registry) register(p Provider) { r.providers[p.ID()] = p }
 
 // Loaders returns the available loader keys.
 func (r *Registry) Loaders() []string {
-	return []string{"vanilla", "paper", "purpur", "fabric", "forge"}
+	return []string{"vanilla", "paper", "purpur", "fabric", "forge", "neoforge"}
 }
 
 func (r *Registry) Get(id string) (Provider, bool) {

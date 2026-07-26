@@ -232,12 +232,22 @@ export function subscribeEvents(onEvent: (ev: PanelEvent) => void): () => void {
   return () => es.close();
 }
 
-export function subscribeConsole(serverId: string, onLine: (line: string) => void): () => void {
+export function subscribeConsole(
+  serverId: string,
+  onLine: (line: string) => void,
+  onReset?: () => void
+): () => void {
   const url = `/api/servers/${serverId}/console?token=${token.get()}`;
   const es = new EventSource(url);
   es.onmessage = (e) => {
     try {
-      onLine(JSON.parse(e.data));
+      const parsed = JSON.parse(e.data);
+      // Control messages are objects (e.g. {reset:true}); log lines are strings.
+      if (parsed && typeof parsed === "object") {
+        if (parsed.reset) onReset?.();
+        return;
+      }
+      onLine(parsed);
     } catch {
       onLine(e.data);
     }

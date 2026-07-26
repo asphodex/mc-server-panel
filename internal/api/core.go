@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"mc-server-panel/internal/models"
 )
@@ -33,11 +34,11 @@ func (a *App) installCore(ctx context.Context, sv *models.Server) error {
 	sv.LoaderVersion = res.LoaderVersion
 
 	if res.NeedsInstall {
-		// Forge: run the installer to lay down libraries + launch args.
-		if err := runForgeInstaller(ctx, a.Cfg.JavaBin, dir, res.Filename); err != nil {
-			return fmt.Errorf("forge install: %w", err)
+		// Forge/NeoForge: run the installer to lay down libraries + launch args.
+		if err := runJarInstaller(ctx, a.Cfg.JavaBin, dir, res.Filename); err != nil {
+			return fmt.Errorf("%s install: %w", sv.Loader, err)
 		}
-		launch, err := detectForgeLaunch(dir, sv.MCVersion, sv.LoaderVersion)
+		launch, err := detectInstallerLaunch(dir, sv.Loader, sv.MCVersion, sv.LoaderVersion)
 		if err != nil {
 			return err
 		}
@@ -48,7 +49,7 @@ func (a *App) installCore(ctx context.Context, sv *models.Server) error {
 	return nil
 }
 
-func runForgeInstaller(ctx context.Context, javaBin, dir, installer string) error {
+func runJarInstaller(ctx context.Context, javaBin, dir, installer string) error {
 	cmd := exec.CommandContext(ctx, javaBin, "-jar", installer, "--installServer")
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
@@ -58,13 +59,19 @@ func runForgeInstaller(ctx context.Context, javaBin, dir, installer string) erro
 	return nil
 }
 
-// detectForgeLaunch finds how to start a freshly installed Forge server.
-func detectForgeLaunch(dir, mc, forge string) (string, error) {
-	full := mc + "-" + forge
-	// Modern Forge (1.17+) ships an args file.
-	argFile := filepath.Join("libraries", "net", "minecraftforge", "forge", full, "unix_args.txt")
-	if _, err := os.Stat(filepath.Join(dir, argFile)); err == nil {
-		return "@" + argFile, nil
+// detectInstallerLaunch finds how to start a freshly installed Forge/NeoForge
+// server.
+func detectInstallerLaunch(dir, loader, mc, ver string) (string, error) {
+	full := mc + "-" + ver
+	// Modern installers ship an args file under libraries/.
+	argFiles := []string{
+		filepath.Join("libraries", "net", "neoforged", "neoforge", ver, "unix_args.txt"),
+		filepath.Join("libraries", "net", "minecraftforge", "forge", full, "unix_args.txt"),
+	}
+	for _, argFile := range argFiles {
+		if _, err := os.Stat(filepath.Join(dir, argFile)); err == nil {
+			return "@" + argFile, nil
+		}
 	}
 	// Older Forge produces a runnable jar.
 	for _, cand := range []string{
@@ -75,22 +82,13 @@ func detectForgeLaunch(dir, mc, forge string) (string, error) {
 			return cand, nil
 		}
 	}
-	// Fallback: any forge-*.jar that is not the installer.
+	// Fallback: any loader jar that is not the installer.
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		n := e.Name()
-		if filepath.Ext(n) == ".jar" && len(n) > 6 && n[:6] == "forge-" && !contains(n, "installer") {
+		if filepath.Ext(n) == ".jar" && strings.HasPrefix(n, loader+"-") && !strings.Contains(n, "installer") {
 			return n, nil
 		}
 	}
-	return "", fmt.Errorf("could not locate forge launch target after install")
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
+	return "", fmt.Errorf("could not locate %s launch target after install", loader)
 }

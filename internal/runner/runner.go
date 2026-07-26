@@ -22,14 +22,22 @@ const ringSize = 500
 
 // Manager owns all running server processes.
 type Manager struct {
-	javaBin string
-	bus     *events.Bus
-	mu      sync.RWMutex
-	procs   map[string]*process
+	javaBin    string
+	bus        *events.Bus
+	mu         sync.RWMutex
+	procs      map[string]*process
+	lastLogs   map[string][]logLine // retained console of the most recent run per server
+	lastStatus map[string]string    // terminal status of the most recent run (stopped/crashed)
 }
 
 func NewManager(javaBin string, bus *events.Bus) *Manager {
-	return &Manager{javaBin: javaBin, bus: bus, procs: map[string]*process{}}
+	return &Manager{
+		javaBin:    javaBin,
+		bus:        bus,
+		procs:      map[string]*process{},
+		lastLogs:   map[string][]logLine{},
+		lastStatus: map[string]string{},
+	}
 }
 
 // process tracks one running server.
@@ -39,12 +47,13 @@ type process struct {
 	stdin     io.WriteCloser
 	startedAt time.Time
 
-	mu      sync.Mutex
-	status  string
-	ring    []logLine
-	players int
-	subs    map[int]chan logLine
-	nextSub int
+	mu       sync.Mutex
+	status   string
+	ring     []logLine
+	players  int
+	subs     map[int]chan logLine
+	nextSub  int
+	readDone chan struct{} // closed when stdout has been fully drained
 
 	lastCPUTotal float64
 	lastSample   time.Time
@@ -65,8 +74,12 @@ var (
 func (m *Manager) Status(id string) string {
 	m.mu.RLock()
 	p, ok := m.procs[id]
+	last := m.lastStatus[id]
 	m.mu.RUnlock()
 	if !ok {
+		if last != "" {
+			return last // keep "crashed" visible after the process is gone
+		}
 		return models.StatusStopped
 	}
 	p.mu.Lock()
@@ -149,6 +162,7 @@ func (m *Manager) Start(spec StartSpec) error {
 	p := &process{
 		id: spec.ID, cmd: cmd, stdin: stdin, startedAt: time.Now(),
 		status: models.StatusStarting, subs: map[int]chan logLine{},
+		readDone: make(chan struct{}),
 	}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -156,6 +170,8 @@ func (m *Manager) Start(spec StartSpec) error {
 
 	m.mu.Lock()
 	m.procs[spec.ID] = p
+	delete(m.lastLogs, spec.ID)   // a fresh run supersedes the previous run's logs
+	delete(m.lastStatus, spec.ID) // and clears any prior crashed/stopped state
 	m.mu.Unlock()
 	m.setStatus(p, models.StatusStarting)
 
@@ -165,6 +181,7 @@ func (m *Manager) Start(spec StartSpec) error {
 }
 
 func (m *Manager) readLoop(p *process, stdout io.Reader) {
+	defer close(p.readDone)
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -201,8 +218,16 @@ func (m *Manager) readLoop(p *process, stdout io.Reader) {
 
 func (m *Manager) waitLoop(p *process) {
 	err := p.cmd.Wait()
+	// Ensure all output (including a crash stack trace) has been captured before
+	// we tear the process down, so the retained logs are complete.
+	select {
+	case <-p.readDone:
+	case <-time.After(3 * time.Second):
+	}
+
 	p.mu.Lock()
 	wasStopping := p.status == models.StatusStopping
+	retained := append([]logLine(nil), p.ring...)
 	p.mu.Unlock()
 
 	final := models.StatusStopped
@@ -212,6 +237,10 @@ func (m *Manager) waitLoop(p *process) {
 
 	m.mu.Lock()
 	delete(m.procs, p.id)
+	// Keep the last run's console and terminal status so the UI can still show
+	// why it stopped/crashed even after a page reload.
+	m.lastLogs[p.id] = retained
+	m.lastStatus[p.id] = final
 	m.mu.Unlock()
 
 	m.bus.Publish("status", map[string]any{"serverId": p.id, "status": final})
@@ -300,13 +329,20 @@ func (m *Manager) Tail(id string) []string {
 	return out
 }
 
-// Subscribe streams console lines for a server. Cancel via ctx.
+// Subscribe streams console lines for a server. The returned channel is nil if
+// the server is not running, in which case the backlog holds the retained logs
+// of the most recent run (so a crash trace stays visible). Cancel via ctx.
 func (m *Manager) Subscribe(ctx context.Context, id string) (<-chan string, []string) {
 	m.mu.RLock()
 	p, ok := m.procs[id]
+	last := m.lastLogs[id]
 	m.mu.RUnlock()
 	if !ok {
-		return nil, nil
+		backlog := make([]string, len(last))
+		for i, l := range last {
+			backlog[i] = l.Text
+		}
+		return nil, backlog
 	}
 	out := make(chan string, 64)
 	p.mu.Lock()

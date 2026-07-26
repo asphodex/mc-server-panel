@@ -47,7 +47,7 @@ func (a *App) handleUploadAddon(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := r.URL.Query().Get("kind")
 	if kind == "" {
-		if sv.Loader == "fabric" || sv.Loader == "forge" {
+		if modLoader(sv.Loader) {
 			kind = "mod"
 		} else {
 			kind = "plugin"
