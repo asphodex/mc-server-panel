@@ -17,6 +17,7 @@ type Config struct {
 	AdminPassword string
 	JavaBin       string
 	CurseForgeKey string
+	StudioImage   string
 }
 
 // Load reads configuration from the environment. If a .env file exists in the
@@ -33,6 +34,7 @@ func Load() *Config {
 		AdminPassword: env("ADMIN_PASSWORD", "admin"),
 		JavaBin:       env("JAVA_BIN", "java"),
 		CurseForgeKey: env("CURSEFORGE_API_KEY", ""),
+		StudioImage:   env("STUDIO_BUILDER_IMAGE", "gradle:8.14-jdk21"),
 	}
 	return c
 }

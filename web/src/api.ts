@@ -116,6 +116,60 @@ export interface SecurityLogins {
   bans: IPBan[];
 }
 
+export interface StudioMod {
+  id: string;
+  name: string;
+  description: string;
+  platform: string;
+  mcVersion: string;
+  status: string;
+  jarPath: string;
+  createdAt: string;
+  updatedAt: string;
+  running: boolean;
+  links?: string[];
+}
+
+export interface ChatBlock {
+  type: string; // text | reasoning | tool_call | tool_result | summary
+  text?: string;
+  id?: string;
+  name?: string;
+  args?: string;
+}
+
+export interface StudioMessage {
+  id: number;
+  modId: string;
+  role: string; // user | assistant | tool | summary
+  blocks: ChatBlock[];
+  ts: string;
+}
+
+export interface StudioBuild {
+  id: number;
+  modId: string;
+  ok: boolean;
+  log: string;
+  jarPath: string;
+  ts: string;
+}
+
+export interface LLMProvider {
+  name: string;
+  kind: string;
+  baseUrl: string;
+  hasKey?: boolean;
+  apiKey?: string;
+  models: string[];
+}
+
+export interface DocSet {
+  platform: string;
+  version: string;
+  pages: number;
+}
+
 export interface DashboardData {
   servers: Server[];
   totalServers: number;
@@ -267,6 +321,41 @@ export const api = {
   removeServerWhitelist: (id: string, entryId: string) =>
     request<{ status: string }>("DELETE", `/api/servers/${id}/whitelist/${entryId}`),
 
+  studioLLM: () => request<{ providers: LLMProvider[] }>("GET", "/api/studio/llm"),
+  saveStudioLLM: (providers: LLMProvider[]) =>
+    request<{ providers: LLMProvider[] }>("PUT", "/api/studio/llm", { providers }),
+  studioMods: () => request<StudioMod[]>("GET", "/api/studio/mods"),
+  createStudioMod: (body: { name: string; description: string; platform: string; mcVersion: string }) =>
+    request<StudioMod>("POST", "/api/studio/mods", body),
+  studioMod: (id: string) => request<{ mod: StudioMod; docs: DocSet }>("GET", `/api/studio/mods/${id}`),
+  updateStudioMod: (id: string, body: { name?: string; description?: string }) =>
+    request<StudioMod>("PUT", `/api/studio/mods/${id}`, body),
+  deleteStudioMod: (id: string) => request<unknown>("DELETE", `/api/studio/mods/${id}`),
+  studioMessages: (id: string) =>
+    request<{ messages: StudioMessage[]; running: boolean; contextTokens: number }>(
+      "GET",
+      `/api/studio/mods/${id}/messages`
+    ),
+  studioChat: (id: string, text: string, model: string) =>
+    request<unknown>("POST", `/api/studio/mods/${id}/chat`, { text, model }),
+  studioStop: (id: string) => request<unknown>("POST", `/api/studio/mods/${id}/stop`),
+  studioClear: (id: string) => request<unknown>("POST", `/api/studio/mods/${id}/clear`),
+  studioCompact: (id: string, model: string) =>
+    request<unknown>("POST", `/api/studio/mods/${id}/compact`, { model }),
+  studioFiles: (id: string) => request<string[]>("GET", `/api/studio/mods/${id}/files`),
+  studioFile: (id: string, path: string) =>
+    request<{ path: string; content: string }>("GET", `/api/studio/mods/${id}/file?path=${encodeURIComponent(path)}`),
+  saveStudioFile: (id: string, path: string, content: string) =>
+    request<unknown>("PUT", `/api/studio/mods/${id}/file`, { path, content }),
+  studioBuild: (id: string) => request<unknown>("POST", `/api/studio/mods/${id}/build`),
+  studioBuilds: (id: string) => request<StudioBuild[]>("GET", `/api/studio/mods/${id}/builds`),
+  studioDownloadUrl: (id: string) => `/api/studio/mods/${id}/download?token=${token.get()}`,
+  studioFetchDocs: (id: string) => request<unknown>("POST", `/api/studio/mods/${id}/docs/fetch`),
+  linkStudioMod: (id: string, serverId: string) =>
+    request<unknown>("POST", `/api/studio/mods/${id}/links`, { serverId }),
+  unlinkStudioMod: (id: string, serverId: string) =>
+    request<unknown>("DELETE", `/api/studio/mods/${id}/links/${serverId}`),
+
   worlds: () => request<World[]>("GET", "/api/worlds"),
   createWorld: (body: unknown) => request<World>("POST", "/api/worlds", body),
   deleteWorld: (id: string) => request<unknown>("DELETE", `/api/worlds/${id}`),
@@ -289,6 +378,21 @@ export function subscribeEvents(onEvent: (ev: PanelEvent) => void): () => void {
       }
     });
   }
+  return () => es.close();
+}
+
+export type StudioEvent = { kind: string; [k: string]: any };
+
+export function subscribeStudio(modId: string, onEvent: (ev: StudioEvent) => void): () => void {
+  const url = `/api/studio/mods/${modId}/stream?token=${token.get()}`;
+  const es = new EventSource(url);
+  es.onmessage = (e) => {
+    try {
+      onEvent(JSON.parse(e.data));
+    } catch {
+      /* ignore */
+    }
+  };
   return () => es.close();
 }
 

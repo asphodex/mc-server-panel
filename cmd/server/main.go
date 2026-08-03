@@ -22,6 +22,7 @@ import (
 	"mc-server-panel/internal/runner"
 	"mc-server-panel/internal/storage"
 	"mc-server-panel/internal/store"
+	"mc-server-panel/internal/studio"
 	"mc-server-panel/web"
 )
 
@@ -48,9 +49,15 @@ func main() {
 	log.Printf("data directory: %s", st.Root)
 
 	bus := events.NewBus()
+	studioWS, err := studio.NewWorkspace(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("studio workspace: %v", err)
+	}
+	panelStore := store.New(database.Pool)
+	agent := studio.NewAgent(panelStore, bus, studioWS, studio.NewBuilder(cfg.StudioImage))
 	app := &api.App{
 		Cfg:       cfg,
-		Store:     store.New(database.Pool),
+		Store:     panelStore,
 		Auth:      auth.New(database.Pool, cfg.JWTSecret, cfg.AdminUser, cfg.AdminPassword),
 		Runner:    runner.NewManager(cfg.JavaBin, bus),
 		Providers: providers.NewRegistry(),
@@ -58,8 +65,11 @@ func main() {
 		Storage:   st,
 		Bus:       bus,
 		Audit:     audit.New(database.Pool, bus),
+		StudioWS:  studioWS,
+		Agent:     agent,
 		WebFS:     webAssets(),
 	}
+	agent.OnBuild = app.DistributeStudioJar
 
 	srv := &http.Server{
 		Addr:    cfg.HTTPAddr,

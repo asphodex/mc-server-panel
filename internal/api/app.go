@@ -16,6 +16,7 @@ import (
 	"mc-server-panel/internal/runner"
 	"mc-server-panel/internal/storage"
 	"mc-server-panel/internal/store"
+	"mc-server-panel/internal/studio"
 )
 
 // App bundles all dependencies and exposes the HTTP handler.
@@ -29,6 +30,8 @@ type App struct {
 	Storage   *storage.Storage
 	Bus       *events.Bus
 	Audit     *audit.Logger
+	StudioWS  *studio.Workspace
+	Agent     *studio.Agent
 	WebFS     fs.FS // embedded SPA assets (may be nil in dev)
 }
 
@@ -92,6 +95,29 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("GET /api/security/logins", a.handleSecurityLogins)
 	api.HandleFunc("DELETE /api/security/bans/{ip}", a.handleUnbanIP)
 	api.HandleFunc("DELETE /api/security/attempts", a.handleClearLoginAttempts)
+
+	api.HandleFunc("GET /api/studio/llm", a.handleStudioLLMGet)
+	api.HandleFunc("PUT /api/studio/llm", a.handleStudioLLMPut)
+	api.HandleFunc("GET /api/studio/mods", a.handleStudioList)
+	api.HandleFunc("POST /api/studio/mods", a.handleStudioCreate)
+	api.HandleFunc("GET /api/studio/mods/{id}", a.handleStudioGet)
+	api.HandleFunc("PUT /api/studio/mods/{id}", a.handleStudioUpdate)
+	api.HandleFunc("DELETE /api/studio/mods/{id}", a.handleStudioDelete)
+	api.HandleFunc("GET /api/studio/mods/{id}/messages", a.handleStudioMessages)
+	api.HandleFunc("POST /api/studio/mods/{id}/chat", a.handleStudioChat)
+	api.HandleFunc("POST /api/studio/mods/{id}/stop", a.handleStudioStop)
+	api.HandleFunc("POST /api/studio/mods/{id}/clear", a.handleStudioClear)
+	api.HandleFunc("POST /api/studio/mods/{id}/compact", a.handleStudioCompact)
+	api.HandleFunc("GET /api/studio/mods/{id}/stream", a.handleStudioStream)
+	api.HandleFunc("GET /api/studio/mods/{id}/files", a.handleStudioFiles)
+	api.HandleFunc("GET /api/studio/mods/{id}/file", a.handleStudioFileGet)
+	api.HandleFunc("PUT /api/studio/mods/{id}/file", a.handleStudioFilePut)
+	api.HandleFunc("POST /api/studio/mods/{id}/build", a.handleStudioBuild)
+	api.HandleFunc("GET /api/studio/mods/{id}/builds", a.handleStudioBuilds)
+	api.HandleFunc("GET /api/studio/mods/{id}/download", a.handleStudioDownload)
+	api.HandleFunc("POST /api/studio/mods/{id}/docs/fetch", a.handleStudioDocsFetch)
+	api.HandleFunc("POST /api/studio/mods/{id}/links", a.handleStudioLink)
+	api.HandleFunc("DELETE /api/studio/mods/{id}/links/{serverId}", a.handleStudioUnlink)
 
 	api.HandleFunc("POST /api/import", a.handleImportServer)
 

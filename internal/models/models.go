@@ -112,6 +112,59 @@ type WhitelistEntry struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// StudioMod is an agent-built mod/plugin project in the Mod Studio library.
+type StudioMod struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Platform    string    `json:"platform"` // neoforge | forge | fabric | paper
+	MCVersion   string    `json:"mcVersion"`
+	Status      string    `json:"status"` // draft | released
+	JarPath     string    `json:"jarPath"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+
+	// Runtime fields, not persisted.
+	Running bool     `json:"running"` // an agent run is in progress
+	Links   []string `json:"links,omitempty"`
+}
+
+// ChatBlock is one piece of a studio chat message. Type is one of:
+// text, reasoning, tool_call, tool_result, summary.
+type ChatBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+	ID   string `json:"id,omitempty"`   // tool call id
+	Name string `json:"name,omitempty"` // tool name
+	Args string `json:"args,omitempty"` // tool arguments, JSON string
+}
+
+// StudioMessage is a persisted chat message (user, assistant or tool role).
+type StudioMessage struct {
+	ID     int64       `json:"id"`
+	ModID  string      `json:"modId"`
+	Role   string      `json:"role"` // user | assistant | tool
+	Blocks []ChatBlock `json:"blocks"`
+	TS     time.Time   `json:"ts"`
+}
+
+// StudioBuild is one recorded build attempt.
+type StudioBuild struct {
+	ID      int64     `json:"id"`
+	ModID   string    `json:"modId"`
+	OK      bool      `json:"ok"`
+	Log     string    `json:"log"`
+	JarPath string    `json:"jarPath"`
+	TS      time.Time `json:"ts"`
+}
+
+// DocSet describes an indexed documentation bundle for a platform+version.
+type DocSet struct {
+	Platform string `json:"platform"`
+	Version  string `json:"version"`
+	Pages    int    `json:"pages"`
+}
+
 // AuditEntry is a single audit-log record.
 type AuditEntry struct {
 	ID      int64          `json:"id"`

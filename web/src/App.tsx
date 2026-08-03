@@ -5,6 +5,8 @@ import Dashboard from "./pages/Dashboard";
 import Servers from "./pages/Servers";
 import ServerDetail from "./pages/ServerDetail";
 import Worlds from "./pages/Worlds";
+import Studio from "./pages/Studio";
+import StudioModPage from "./pages/StudioMod";
 import Whitelist from "./pages/Whitelist";
 import Audit from "./pages/Audit";
 import Security from "./pages/Security";
@@ -14,6 +16,7 @@ const NAV = [
   { to: "/", ico: "◳", label: "Dashboard", end: true },
   { to: "/servers", ico: "▦", label: "Servers" },
   { to: "/worlds", ico: "◍", label: "Worlds" },
+  { to: "/studio", ico: "⚒", label: "Mod Studio" },
   { to: "/whitelist", ico: "✓", label: "Whitelist" },
   { to: "/audit", ico: "≡", label: "Audit Log" },
   { to: "/security", ico: "⛨", label: "Security" },
@@ -64,6 +67,8 @@ function Shell() {
           <Route path="/servers" element={<Servers />} />
           <Route path="/servers/:id" element={<ServerDetail />} />
           <Route path="/worlds" element={<Worlds />} />
+          <Route path="/studio" element={<Studio />} />
+          <Route path="/studio/:id" element={<StudioModPage />} />
           <Route path="/whitelist" element={<Whitelist />} />
           <Route path="/audit" element={<Audit />} />
           <Route path="/security" element={<Security />} />
