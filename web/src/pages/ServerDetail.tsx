@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, Server, Addon, World, ModResult, ModCategory } from "../api";
+import { api, Server, Addon, World, ModResult, ModCategory, WhitelistEntry } from "../api";
 import { subscribeConsole } from "../api";
 import { useApp } from "../store";
 import { StatusBadge, loaderIcon, fmtUptime, fmtBytes, Spinner, Empty, Modal } from "../lib";
 
-const TABS = ["Console", "Properties", "Add-ons", "Resource Pack", "Core & World", "Settings"];
+const TABS = ["Console", "Properties", "Add-ons", "Resource Pack", "Whitelist", "Core & World", "Settings"];
 
 export default function ServerDetail() {
   const { id = "" } = useParams();
@@ -87,6 +87,7 @@ export default function ServerDetail() {
       {tab === "Properties" && <PropertiesTab server={server} onSaved={load} />}
       {tab === "Add-ons" && <AddonsTab server={server} />}
       {tab === "Resource Pack" && <ResourcePackTab server={server} onSaved={load} />}
+      {tab === "Whitelist" && <WhitelistTab server={server} />}
       {tab === "Core & World" && <CoreWorldTab server={server} onSaved={load} running={running} />}
       {tab === "Settings" && <SettingsTab server={server} onChanged={load} />}
     </div>
@@ -752,6 +753,113 @@ function ResourcePackModal({
 }
 
 // --- Core & World ---
+// --- Whitelist ---
+function WhitelistTab({ server }: { server: Server }) {
+  const { pushToast } = useApp();
+  const [global, setGlobal] = useState<WhitelistEntry[]>([]);
+  const [own, setOwn] = useState<WhitelistEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    setLoading(true);
+    try {
+      const res = await api.serverWhitelist(server.id);
+      setGlobal(res.global);
+      setOwn(res.server);
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => {
+    load();
+  }, [server.id]);
+
+  async function add() {
+    const n = name.trim();
+    if (!n) return;
+    setBusy(true);
+    try {
+      await api.addServerWhitelist(server.id, n);
+      setName("");
+      pushToast({ level: "success", title: `${n} whitelisted on ${server.name}` });
+      load();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Could not add player", msg: ex.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(e: WhitelistEntry) {
+    if (!confirm(`Remove ${e.name} from this server's whitelist?`)) return;
+    try {
+      await api.removeServerWhitelist(server.id, e.id);
+      pushToast({ level: "success", title: `${e.name} removed` });
+      load();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Could not remove player", msg: ex.message });
+    }
+  }
+
+  const whitelistOn = server.properties["white-list"] === "true";
+
+  return (
+    <div className="glass card">
+      <div style={{ fontWeight: 650, marginBottom: 6 }}>Server whitelist</div>
+      <div className="muted" style={{ marginBottom: 14 }}>
+        Players below are combined with the global whitelist into this server's{" "}
+        <span className="kbd">whitelist.json</span> on every change.
+        {!whitelistOn && (
+          <> The <span className="kbd">white-list</span> property is currently off — the file is
+          still kept up to date and takes effect as soon as you enable it in Properties.</>
+        )}
+      </div>
+      <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
+        <input
+          placeholder="Player nickname"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && add()}
+          style={{ maxWidth: 320 }}
+        />
+        <button className="btn btn-primary" onClick={add} disabled={busy || !name.trim()}>
+          {busy ? <Spinner /> : "+ Add player"}
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="center-load"><Spinner /></div>
+      ) : own.length === 0 && global.length === 0 ? (
+        <Empty icon="✓" text="No whitelisted players. Add one above or use the global Whitelist page." />
+      ) : (
+        <div className="list">
+          {own.map((e) => (
+            <div className="list-row" key={e.id}>
+              <div className="grow">
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>{e.name}</div>
+                <div className="muted">{e.uuid || "offline UUID"}</div>
+              </div>
+              <span className="muted">this server</span>
+              <button className="x-btn" title="Remove" onClick={() => remove(e)}>✕</button>
+            </div>
+          ))}
+          {global.map((e) => (
+            <div className="list-row" key={e.id}>
+              <div className="grow">
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>{e.name}</div>
+                <div className="muted">{e.uuid || "offline UUID"}</div>
+              </div>
+              <span className="muted">global — manage on the Whitelist page</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CoreWorldTab({ server, onSaved, running }: { server: Server; onSaved: () => void; running: boolean }) {
   const { pushToast } = useApp();
   const [versions, setVersions] = useState<string[]>([]);

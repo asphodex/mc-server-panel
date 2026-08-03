@@ -100,8 +100,34 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id       BIGSERIAL PRIMARY KEY,
+    ip       TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    ts       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ip_bans (
+    ip         TEXT PRIMARY KEY,
+    banned_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    reason     TEXT NOT NULL DEFAULT ''
+);
+
+-- Panel-managed whitelist; server_id='' marks the global list applied to all
+-- servers. The panel produces each server's whitelist.json from these rows.
+CREATE TABLE IF NOT EXISTS whitelist_entries (
+    id         TEXT PRIMARY KEY,
+    server_id  TEXT NOT NULL DEFAULT '',
+    name       TEXT NOT NULL,
+    uuid       TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log (ts DESC);
 CREATE INDEX IF NOT EXISTS idx_addons_server ON addons (server_id);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_ip ON login_attempts (ip, ts DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_whitelist_name ON whitelist_entries (server_id, lower(name));
 
 -- Additive migrations (idempotent).
 ALTER TABLE worlds ADD COLUMN IF NOT EXISTS seed TEXT NOT NULL DEFAULT '';

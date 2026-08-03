@@ -77,6 +77,41 @@ type Addon struct {
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
+// LoginAttempt is a single recorded failed login attempt.
+type LoginAttempt struct {
+	ID       int64     `json:"id"`
+	IP       string    `json:"ip"`
+	Username string    `json:"username"`
+	TS       time.Time `json:"ts"`
+}
+
+// LoginAttemptSummary aggregates failed attempts per IP for the admin view.
+type LoginAttemptSummary struct {
+	IP          string     `json:"ip"`
+	Count       int        `json:"count"`
+	LastTS      time.Time  `json:"lastTs"`
+	Usernames   []string   `json:"usernames"`
+	BannedUntil *time.Time `json:"bannedUntil,omitempty"`
+}
+
+// IPBan blocks an address from the login endpoint until it expires.
+type IPBan struct {
+	IP        string    `json:"ip"`
+	BannedAt  time.Time `json:"bannedAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Reason    string    `json:"reason"`
+}
+
+// WhitelistEntry is a player on the panel-managed whitelist. ServerID is empty
+// for the global list, which is applied to every server.
+type WhitelistEntry struct {
+	ID        string    `json:"id"`
+	ServerID  string    `json:"serverId"`
+	Name      string    `json:"name"`
+	UUID      string    `json:"uuid"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // AuditEntry is a single audit-log record.
 type AuditEntry struct {
 	ID      int64          `json:"id"`

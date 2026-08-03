@@ -74,6 +74,11 @@ func (s *Store) UpdateServer(ctx context.Context, m *models.Server) error {
 }
 
 func (s *Store) DeleteServer(ctx context.Context, id string) error {
+	// whitelist_entries has no FK on servers (server_id='' means global), so
+	// cascade by hand.
+	if _, err := s.pool.Exec(ctx, `DELETE FROM whitelist_entries WHERE server_id=$1`, id); err != nil {
+		return err
+	}
 	_, err := s.pool.Exec(ctx, `DELETE FROM servers WHERE id=$1`, id)
 	return err
 }

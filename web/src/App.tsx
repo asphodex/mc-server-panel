@@ -5,14 +5,18 @@ import Dashboard from "./pages/Dashboard";
 import Servers from "./pages/Servers";
 import ServerDetail from "./pages/ServerDetail";
 import Worlds from "./pages/Worlds";
+import Whitelist from "./pages/Whitelist";
 import Audit from "./pages/Audit";
+import Security from "./pages/Security";
 import Settings from "./pages/Settings";
 
 const NAV = [
   { to: "/", ico: "◳", label: "Dashboard", end: true },
   { to: "/servers", ico: "▦", label: "Servers" },
   { to: "/worlds", ico: "◍", label: "Worlds" },
+  { to: "/whitelist", ico: "✓", label: "Whitelist" },
   { to: "/audit", ico: "≡", label: "Audit Log" },
+  { to: "/security", ico: "⛨", label: "Security" },
   { to: "/settings", ico: "⚙", label: "Settings" },
 ];
 
@@ -60,7 +64,9 @@ function Shell() {
           <Route path="/servers" element={<Servers />} />
           <Route path="/servers/:id" element={<ServerDetail />} />
           <Route path="/worlds" element={<Worlds />} />
+          <Route path="/whitelist" element={<Whitelist />} />
           <Route path="/audit" element={<Audit />} />
+          <Route path="/security" element={<Security />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>

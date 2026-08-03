@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"mc-server-panel/internal/models"
 )
+
+// maxLoginAttempts failed logins from one IP trigger a one-month ban.
+const maxLoginAttempts = 3
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -18,17 +22,39 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	ip := clientIP(r)
+	if until, banned := a.Store.IPBanUntil(r.Context(), ip); banned {
+		// Keep recording so the admin view shows ongoing attempts.
+		_ = a.Store.RecordFailedLogin(r.Context(), ip, body.Username)
+		writeErr(w, http.StatusTooManyRequests,
+			"too many failed attempts; this IP is banned until "+until.UTC().Format("2006-01-02 15:04 UTC"))
+		return
+	}
 	if !a.Auth.Authenticate(r.Context(), body.Username, body.Password) {
-		a.Audit.Log(r.Context(), body.Username, "login.failed", "", nil)
+		_ = a.Store.RecordFailedLogin(r.Context(), ip, body.Username)
+		n, _ := a.Store.FailedLoginCount(r.Context(), ip)
+		if n >= maxLoginAttempts {
+			until := time.Now().AddDate(0, 1, 0)
+			_ = a.Store.BanIP(r.Context(), ip, until, fmt.Sprintf("%d failed login attempts", n))
+			a.Audit.Log(r.Context(), body.Username, "login.ban", ip,
+				map[string]any{"attempts": n, "until": until})
+			a.Bus.Publish("notification", map[string]any{
+				"level": "error", "title": "IP banned after failed logins: " + ip})
+			writeErr(w, http.StatusTooManyRequests, "too many failed attempts; this IP is banned for 1 month")
+			return
+		}
+		a.Audit.Log(r.Context(), body.Username, "login.failed", ip, map[string]any{"attempt": n})
 		writeErr(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	// A successful login resets this IP's failure streak.
+	_ = a.Store.ClearFailedLogins(r.Context(), ip)
 	token, err := a.Auth.Issue(body.Username)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	a.Audit.Log(r.Context(), body.Username, "login.success", "", nil)
+	a.Audit.Log(r.Context(), body.Username, "login.success", ip, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": body.Username})
 }
 

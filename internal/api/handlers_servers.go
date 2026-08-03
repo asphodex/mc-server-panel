@@ -100,6 +100,7 @@ func (a *App) handleCreateServer(w http.ResponseWriter, r *http.Request) {
 		_ = a.applyWorld(r.Context(), sv, *sv.WorldID)
 	}
 	_ = mcprops.Write(a.Storage.ServerDir(sv.ID), sv.Properties, sv.Port, sv.Properties["level-name"])
+	_ = a.syncServerWhitelist(r.Context(), sv)
 
 	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.create", sv.ID,
 		map[string]any{"name": sv.Name, "loader": sv.Loader, "version": sv.MCVersion})
@@ -172,6 +173,7 @@ func (a *App) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		_ = a.applyWorld(r.Context(), sv, newWorld)
 	}
 	_ = mcprops.Write(a.Storage.ServerDir(sv.ID), sv.Properties, sv.Port, sv.Properties["level-name"])
+	_ = a.syncServerWhitelist(r.Context(), sv)
 
 	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.update", sv.ID, map[string]any{"name": sv.Name})
 	a.Bus.Publish("notification", map[string]any{"level": "info", "title": "Server updated: " + sv.Name})
@@ -248,6 +250,7 @@ func (a *App) handleStartServer(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := a.Storage.ServerDir(sv.ID)
 	_ = mcprops.Write(dir, sv.Properties, sv.Port, sv.Properties["level-name"])
+	_ = a.syncServerWhitelist(r.Context(), sv)
 
 	err := a.Runner.Start(runner.StartSpec{
 		ID: sv.ID, WorkDir: dir, CoreJar: sv.CoreJar, MemoryMB: sv.MemoryMB, JVMArgs: sv.JVMArgs,

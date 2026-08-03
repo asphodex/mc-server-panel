@@ -80,6 +80,42 @@ export interface AuditEntry {
   details: Record<string, unknown>;
 }
 
+export interface WhitelistEntry {
+  id: string;
+  serverId: string;
+  name: string;
+  uuid: string;
+  createdAt: string;
+}
+
+export interface LoginAttempt {
+  id: number;
+  ip: string;
+  username: string;
+  ts: string;
+}
+
+export interface LoginAttemptSummary {
+  ip: string;
+  count: number;
+  lastTs: string;
+  usernames: string[];
+  bannedUntil?: string;
+}
+
+export interface IPBan {
+  ip: string;
+  bannedAt: string;
+  expiresAt: string;
+  reason: string;
+}
+
+export interface SecurityLogins {
+  summaries: LoginAttemptSummary[];
+  recent: LoginAttempt[];
+  bans: IPBan[];
+}
+
 export interface DashboardData {
   servers: Server[];
   totalServers: number;
@@ -206,6 +242,30 @@ export const api = {
     return request<{ server: Server; warning: string }>("POST", "/api/import", fd);
   },
   exportUrl: (id: string) => `/api/servers/${id}/export?token=${token.get()}`,
+
+  securityLogins: () => request<SecurityLogins>("GET", "/api/security/logins"),
+  unbanIP: (ip: string) =>
+    request<{ status: string }>("DELETE", `/api/security/bans/${encodeURIComponent(ip)}`),
+  clearLoginAttempts: (ip = "") =>
+    request<{ status: string }>(
+      "DELETE",
+      `/api/security/attempts${ip ? `?ip=${encodeURIComponent(ip)}` : ""}`
+    ),
+
+  whitelist: () => request<WhitelistEntry[]>("GET", "/api/whitelist"),
+  addWhitelist: (name: string) =>
+    request<WhitelistEntry>("POST", "/api/whitelist", { name }),
+  removeWhitelist: (entryId: string) =>
+    request<{ status: string }>("DELETE", `/api/whitelist/${entryId}`),
+  serverWhitelist: (id: string) =>
+    request<{ global: WhitelistEntry[]; server: WhitelistEntry[] }>(
+      "GET",
+      `/api/servers/${id}/whitelist`
+    ),
+  addServerWhitelist: (id: string, name: string) =>
+    request<WhitelistEntry>("POST", `/api/servers/${id}/whitelist`, { name }),
+  removeServerWhitelist: (id: string, entryId: string) =>
+    request<{ status: string }>("DELETE", `/api/servers/${id}/whitelist/${entryId}`),
 
   worlds: () => request<World[]>("GET", "/api/worlds"),
   createWorld: (body: unknown) => request<World>("POST", "/api/worlds", body),

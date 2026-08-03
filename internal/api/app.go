@@ -81,6 +81,18 @@ func (a *App) Handler() http.Handler {
 	api.HandleFunc("POST /api/servers/{id}/resourcepack", a.handleSetResourcePack)
 	api.HandleFunc("DELETE /api/servers/{id}/resourcepack", a.handleClearResourcePack)
 
+	api.HandleFunc("GET /api/servers/{id}/whitelist", a.handleServerWhitelist)
+	api.HandleFunc("POST /api/servers/{id}/whitelist", a.handleAddServerWhitelist)
+	api.HandleFunc("DELETE /api/servers/{id}/whitelist/{entryId}", a.handleDeleteServerWhitelist)
+
+	api.HandleFunc("GET /api/whitelist", a.handleListGlobalWhitelist)
+	api.HandleFunc("POST /api/whitelist", a.handleAddGlobalWhitelist)
+	api.HandleFunc("DELETE /api/whitelist/{entryId}", a.handleDeleteGlobalWhitelist)
+
+	api.HandleFunc("GET /api/security/logins", a.handleSecurityLogins)
+	api.HandleFunc("DELETE /api/security/bans/{ip}", a.handleUnbanIP)
+	api.HandleFunc("DELETE /api/security/attempts", a.handleClearLoginAttempts)
+
 	api.HandleFunc("POST /api/import", a.handleImportServer)
 
 	api.HandleFunc("GET /api/worlds", a.handleListWorlds)
