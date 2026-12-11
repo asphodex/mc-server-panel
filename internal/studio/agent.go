@@ -7,17 +7,35 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"mc-server-panel/internal/events"
 	"mc-server-panel/internal/llm"
 	"mc-server-panel/internal/models"
 	"mc-server-panel/internal/store"
+	"mc-server-panel/internal/websearch"
 )
 
 // LLMSettingsKey is the settings-table key holding the llm.Config JSON.
 const LLMSettingsKey = "studio.llm"
 
-const maxAgentSteps = 40
+// SearchSettingsKey holds the websearch.Config JSON.
+const SearchSettingsKey = "studio.search"
+
+// maxAgentSteps is a runaway backstop, not a working budget: with auto-compact
+// the loop is expected to run long.
+const maxAgentSteps = 120
+
+// defaultAutoCompact is the estimated prompt size (tokens) that triggers an
+// automatic mid-run history compaction.
+const defaultAutoCompact = 50_000
+
+// minAutoCompact floors the configurable threshold; below it the prompt cannot
+// shrink under the threshold and compaction would loop.
+const minAutoCompact = 8_000
+
+// compactCooldown is the minimum number of agent steps between auto-compacts.
+const compactCooldown = 5
 
 // Agent runs the Mod Studio chat loop: one active run per mod, streaming
 // events onto the bus (type "studio", data keyed by modId).
@@ -26,16 +44,37 @@ type Agent struct {
 	Bus     *events.Bus
 	WS      *Workspace
 	Builder *Builder
+	Caches  *CacheStore
 	// OnBuild is called after every successful build (jar distribution to
 	// linked servers lives at the API layer).
 	OnBuild func(ctx context.Context, mod *models.StudioMod, jarPath string)
 
-	mu   sync.Mutex
-	runs map[string]context.CancelFunc
+	mu     sync.Mutex
+	runs   map[string]context.CancelFunc
+	builds map[string]bool
 }
 
 func NewAgent(st *store.Store, bus *events.Bus, ws *Workspace, b *Builder) *Agent {
-	return &Agent{Store: st, Bus: bus, WS: ws, Builder: b, runs: map[string]context.CancelFunc{}}
+	return &Agent{Store: st, Bus: bus, WS: ws, Builder: b,
+		runs: map[string]context.CancelFunc{}, builds: map[string]bool{}}
+}
+
+// Building reports whether a sandbox build is currently running for the mod, so
+// a page opened mid-build shows the right state.
+func (a *Agent) Building(modID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.builds[modID]
+}
+
+func (a *Agent) setBuilding(modID string, v bool) {
+	a.mu.Lock()
+	if v {
+		a.builds[modID] = true
+	} else {
+		delete(a.builds, modID)
+	}
+	a.mu.Unlock()
 }
 
 func (a *Agent) publish(modID string, data map[string]any) {
@@ -71,6 +110,23 @@ func (a *Agent) Config(ctx context.Context) (llm.Config, error) {
 	return cfg, json.Unmarshal([]byte(raw), &cfg)
 }
 
+// SearchConfig loads the web-search configuration, defaulting to the keyless
+// backend so the tools work out of the box.
+func (a *Agent) SearchConfig(ctx context.Context) (websearch.Config, error) {
+	cfg := websearch.Config{Provider: "duckduckgo"}
+	raw, err := a.Store.GetSetting(ctx, SearchSettingsKey)
+	if err != nil || raw == "" {
+		return cfg, err
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return cfg, err
+	}
+	if cfg.Provider == "" {
+		cfg.Provider = "duckduckgo"
+	}
+	return cfg, nil
+}
+
 // Send persists the user message and starts an agent run in the background.
 func (a *Agent) Send(ctx context.Context, mod *models.StudioMod, text, model string) error {
 	cfg, err := a.Config(ctx)
@@ -99,7 +155,11 @@ func (a *Agent) Send(ctx context.Context, mod *models.StudioMod, text, model str
 	}
 	a.publish(mod.ID, map[string]any{"kind": "message", "message": msg})
 
-	go a.run(runCtx, mod, prov, mdl)
+	threshold := cfg.AutoCompactTokens
+	if threshold <= 0 {
+		threshold = defaultAutoCompact
+	}
+	go a.run(runCtx, mod, prov, mdl, threshold)
 	return nil
 }
 
@@ -113,12 +173,20 @@ func (a *Agent) clearRun(modID string) {
 }
 
 // run is the tool-use loop.
-func (a *Agent) run(ctx context.Context, mod *models.StudioMod, prov llm.Provider, model string) {
+func (a *Agent) run(ctx context.Context, mod *models.StudioMod, prov llm.Provider, model string, compactAt int) {
 	defer func() {
 		a.clearRun(mod.ID)
 		a.publish(mod.ID, map[string]any{"kind": "done"})
 	}()
 	a.publish(mod.ID, map[string]any{"kind": "status", "running": true})
+
+	// The threshold has a floor (system prompt + a single tool result are
+	// irreducible), and compaction gets a cooldown — otherwise a threshold set
+	// below the floor would compact on every step until the step cap.
+	if compactAt < minAutoCompact {
+		compactAt = minAutoCompact
+	}
+	lastCompact := -compactCooldown
 
 	for step := 0; step < maxAgentSteps; step++ {
 		history, err := a.Store.ListStudioMessages(ctx, mod.ID)
@@ -128,11 +196,34 @@ func (a *Agent) run(ctx context.Context, mod *models.StudioMod, prov llm.Provide
 		}
 		msgs := toLLMMessages(systemPrompt(mod, a.WS.Tree(mod.ID)), history)
 
+		// Autonomous context management: compact between steps when the prompt
+		// grows past the threshold, then continue the same run.
+		if est := llm.EstimateTokens(msgs); est > compactAt && len(history) > 3 &&
+			step-lastCompact >= compactCooldown {
+			lastCompact = step
+			a.publish(mod.ID, map[string]any{"kind": "compacting", "tokens": est})
+			if err := a.compactHistory(ctx, mod, prov, model); err != nil {
+				// Non-fatal: keep going with the long history and let the
+				// provider be the judge.
+				a.publish(mod.ID, map[string]any{"kind": "error",
+					"error": "auto-compact failed: " + err.Error() + " — continuing with full history"})
+			} else {
+				history, err = a.Store.ListStudioMessages(ctx, mod.ID)
+				if err != nil {
+					a.fail(mod.ID, err)
+					return
+				}
+				msgs = toLLMMessages(systemPrompt(mod, a.WS.Tree(mod.ID)), history)
+			}
+		}
+
+		// MaxTokens is deliberately unset: reasoning models (deepseek-reasoner)
+		// count thinking tokens against it, and a tight cap silently truncates
+		// the turn mid-thought. Providers apply their own sane defaults.
 		res, err := llm.Stream(ctx, prov, llm.Request{
-			Model:     model,
-			Messages:  msgs,
-			Tools:     toolDefs(),
-			MaxTokens: 8192,
+			Model:    model,
+			Messages: msgs,
+			Tools:    toolDefs(),
 		}, func(ev llm.Event) {
 			switch ev.Type {
 			case "text":
@@ -175,6 +266,24 @@ func (a *Agent) run(ctx context.Context, mod *models.StudioMod, prov llm.Provide
 		}
 
 		if len(res.ToolCalls) == 0 {
+			// A turn that produced neither text nor tool calls would otherwise
+			// end the run silently — make the reason visible in the chat.
+			if strings.TrimSpace(res.Text) == "" {
+				note := "The model ended its turn without a reply or a tool call."
+				switch res.FinishReason {
+				case "length":
+					note = "The model hit its output token limit mid-thought (finish_reason=length). " +
+						"Try /compact to shrink the context, or switch to a non-reasoning model."
+				default:
+					note += " If this is a reasoning model, it may not support tool calling — " +
+						"try deepseek-chat or another model from the selector."
+				}
+				nm := &models.StudioMessage{ModID: mod.ID, Role: "assistant",
+					Blocks: []models.ChatBlock{{Type: "text", Text: "⚠ " + note}}}
+				_ = a.Store.AddStudioMessage(context.Background(), nm)
+				a.publish(mod.ID, map[string]any{"kind": "message", "message": nm})
+				a.fail(mod.ID, errors.New(note))
+			}
 			return // final answer produced
 		}
 
@@ -196,6 +305,58 @@ func (a *Agent) run(ctx context.Context, mod *models.StudioMod, prov llm.Provide
 	a.fail(mod.ID, fmt.Errorf("agent stopped after %d steps without a final answer; send a follow-up to continue", maxAgentSteps))
 }
 
+// logBatcher coalesces build output into periodic batches. The agent's own
+// context never sees these lines — they exist only to keep the UI alive during
+// long builds; the model gets the finished log tail as the tool result.
+type logBatcher struct {
+	mu    sync.Mutex
+	lines []string
+	flush func([]string)
+	done  chan struct{}
+}
+
+func newLogBatcher(flush func([]string)) *logBatcher {
+	b := &logBatcher{flush: flush, done: make(chan struct{})}
+	go func() {
+		t := time.NewTicker(400 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-b.done:
+				return
+			case <-t.C:
+				b.emit()
+			}
+		}
+	}()
+	return b
+}
+
+func (b *logBatcher) add(line string) {
+	b.mu.Lock()
+	b.lines = append(b.lines, line)
+	n := len(b.lines)
+	b.mu.Unlock()
+	if n >= 50 {
+		b.emit()
+	}
+}
+
+func (b *logBatcher) emit() {
+	b.mu.Lock()
+	batch := b.lines
+	b.lines = nil
+	b.mu.Unlock()
+	if len(batch) > 0 {
+		b.flush(batch)
+	}
+}
+
+func (b *logBatcher) stop() {
+	close(b.done)
+	b.emit()
+}
+
 func (a *Agent) fail(modID string, err error) {
 	a.publish(modID, map[string]any{"kind": "error", "error": err.Error()})
 }
@@ -208,7 +369,8 @@ func (a *Agent) Clear(ctx context.Context, modID string) error {
 	return a.Store.ClearStudioMessages(ctx, modID)
 }
 
-// Compact replaces the chat history with an LLM-produced summary.
+// Compact replaces the chat history with an LLM-produced summary. It refuses
+// while a run is active (the run auto-compacts on its own).
 func (a *Agent) Compact(ctx context.Context, mod *models.StudioMod, model string) error {
 	if a.Running(mod.ID) {
 		return errors.New("stop the running agent first")
@@ -221,9 +383,26 @@ func (a *Agent) Compact(ctx context.Context, mod *models.StudioMod, model string
 	if !ok {
 		return errors.New("no LLM model configured")
 	}
+	return a.compactHistory(ctx, mod, prov, mdl)
+}
+
+// compactHistory does the actual summarize-and-replace. Called both by the
+// manual /compact command and by the run loop's auto-compact.
+func (a *Agent) compactHistory(ctx context.Context, mod *models.StudioMod, prov llm.Provider, mdl string) error {
 	history, err := a.Store.ListStudioMessages(ctx, mod.ID)
 	if err != nil {
 		return err
+	}
+	if len(history) == 0 {
+		return nil
+	}
+
+	// Keep a trailing user message out of the summary so the request currently
+	// being worked on survives compaction verbatim.
+	var tailUser *models.StudioMessage
+	if last := history[len(history)-1]; last.Role == "user" {
+		tailUser = &last
+		history = history[:len(history)-1]
 	}
 	if len(history) == 0 {
 		return nil
@@ -252,6 +431,12 @@ func (a *Agent) Compact(ctx context.Context, mod *models.StudioMod, model string
 		Blocks: []models.ChatBlock{{Type: "summary", Text: summary}}}
 	if err := a.Store.AddStudioMessage(ctx, sm); err != nil {
 		return err
+	}
+	if tailUser != nil {
+		um := &models.StudioMessage{ModID: mod.ID, Role: "user", Blocks: tailUser.Blocks}
+		if err := a.Store.AddStudioMessage(ctx, um); err != nil {
+			return err
+		}
 	}
 	a.publish(mod.ID, map[string]any{"kind": "history"})
 	return nil

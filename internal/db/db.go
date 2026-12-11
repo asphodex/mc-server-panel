@@ -174,7 +174,33 @@ CREATE TABLE IF NOT EXISTS docs_pages (
     tsv      tsvector GENERATED ALWAYS AS (to_tsvector('english', title || ' ' || content)) STORED
 );
 
+-- An installed Modrinth modpack. Its mods are addons rows carrying this id, so
+-- a collection stays editable and separate from individually installed mods.
+-- "files" lists the non-addon files (configs, overrides) the pack wrote, so
+-- removing the pack can clean them up again.
+CREATE TABLE IF NOT EXISTS modpacks (
+    id             TEXT PRIMARY KEY,
+    server_id      TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+    name           TEXT NOT NULL,
+    source         TEXT NOT NULL DEFAULT 'modrinth',
+    project_id     TEXT NOT NULL DEFAULT '',
+    version_id     TEXT NOT NULL DEFAULT '',
+    version_name   TEXT NOT NULL DEFAULT '',
+    summary        TEXT NOT NULL DEFAULT '',
+    icon_url       TEXT NOT NULL DEFAULT '',
+    mc_version     TEXT NOT NULL DEFAULT '',
+    loader         TEXT NOT NULL DEFAULT '',
+    loader_version TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'ready',
+    error          TEXT NOT NULL DEFAULT '',
+    progress       INTEGER NOT NULL DEFAULT 0,
+    total          INTEGER NOT NULL DEFAULT 0,
+    files          JSONB NOT NULL DEFAULT '[]',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_modpacks_server ON modpacks (server_id);
 CREATE INDEX IF NOT EXISTS idx_studio_messages_mod ON studio_messages (mod_id, id);
 CREATE INDEX IF NOT EXISTS idx_studio_builds_mod ON studio_builds (mod_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_docs_pages_path ON docs_pages (platform, version, path);
@@ -186,4 +212,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_whitelist_name ON whitelist_entries (serve
 -- Additive migrations (idempotent).
 ALTER TABLE worlds ADD COLUMN IF NOT EXISTS seed TEXT NOT NULL DEFAULT '';
 ALTER TABLE addons ADD COLUMN IF NOT EXISTS environment TEXT NOT NULL DEFAULT '';
+ALTER TABLE addons ADD COLUMN IF NOT EXISTS modpack_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_addons_modpack ON addons (modpack_id);
 `

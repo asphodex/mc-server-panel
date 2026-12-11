@@ -61,6 +61,8 @@ export interface ModCategory {
 export interface Addon {
   id: string;
   serverId: string;
+  /** Empty for standalone add-ons, otherwise the collection this one came in with. */
+  modpackId: string;
   name: string;
   filename: string;
   kind: string;
@@ -69,6 +71,42 @@ export interface Addon {
   enabled: boolean;
   sizeBytes: number;
   createdAt: string;
+}
+
+/** An installed modpack: a named collection of add-ons on one server. */
+export interface Modpack {
+  id: string;
+  serverId: string;
+  name: string;
+  source: string;
+  projectId: string;
+  versionId: string;
+  versionName: string;
+  summary: string;
+  iconUrl: string;
+  mcVersion: string;
+  loader: string;
+  status: "installing" | "ready" | "failed";
+  error: string;
+  progress: number;
+  total: number;
+  files: string[] | null;
+  createdAt: string;
+}
+
+/** One published version of a modpack project on Modrinth. */
+export interface PackVersion {
+  id: string;
+  name: string;
+  versionNumber: string;
+  datePublished: string;
+  downloads: number;
+  gameVersions: string[];
+  loaders: string[];
+  filename: string;
+  url: string;
+  sha1: string;
+  sizeBytes: number;
 }
 
 export interface AuditEntry {
@@ -127,6 +165,7 @@ export interface StudioMod {
   createdAt: string;
   updatedAt: string;
   running: boolean;
+  building: boolean;
   links?: string[];
 }
 
@@ -162,6 +201,23 @@ export interface LLMProvider {
   hasKey?: boolean;
   apiKey?: string;
   models: string[];
+}
+
+export interface CacheBundle {
+  name: string;
+  platform: string;
+  mcVersion: string;
+  sizeBytes: number;
+  createdAt: string;
+  installed: boolean;
+}
+
+export interface CacheStatus {
+  dir: string;
+  liveBytes: number;
+  busy: boolean;
+  activity: string;
+  bundles: CacheBundle[] | null;
 }
 
 export interface DocSet {
@@ -253,15 +309,49 @@ export const api = {
     request<Server>("POST", `/api/servers/${id}/install-core`, body),
 
   addons: (id: string) => request<Addon[]>("GET", `/api/servers/${id}/addons`),
-  uploadAddon: (id: string, file: File, kind: string) => {
+  uploadAddon: (id: string, file: File, kind: string, modpackId = "") => {
     const fd = new FormData();
     fd.append("file", file);
-    return request<Addon>("POST", `/api/servers/${id}/addons?kind=${kind}`, fd);
+    return request<Addon>("POST", `/api/servers/${id}/addons?kind=${kind}&modpackId=${modpackId}`, fd);
   },
   addAddonUrl: (id: string, kind: string, downloadUrl: string, name: string) =>
     request<Addon>("POST", `/api/servers/${id}/addons?kind=${kind}`, { downloadUrl, name }),
+  updateAddon: (
+    id: string,
+    addonId: string,
+    body: { enabled?: boolean; modpackId?: string; name?: string }
+  ) => request<Addon>("PUT", `/api/servers/${id}/addons/${addonId}`, body),
   deleteAddon: (id: string, addonId: string) =>
     request<unknown>("DELETE", `/api/servers/${id}/addons/${addonId}`),
+
+  modpacks: (id: string) => request<Modpack[]>("GET", `/api/servers/${id}/modpacks`),
+  searchModpacks: (id: string, q: string, offset = 0, mcVersion = "", loader = "") =>
+    request<{ results: ModResult[]; total: number; offset: number }>(
+      "GET",
+      `/api/servers/${id}/modpacks/search?q=${encodeURIComponent(q)}&offset=${offset}` +
+        `&mcVersion=${encodeURIComponent(mcVersion)}&loader=${encodeURIComponent(loader)}`
+    ),
+  modpackVersions: (id: string, projectId: string, mcVersion = "any", loader = "any") =>
+    request<PackVersion[]>(
+      "GET",
+      `/api/servers/${id}/modpacks/versions?projectId=${encodeURIComponent(projectId)}` +
+        `&mcVersion=${encodeURIComponent(mcVersion)}&loader=${encodeURIComponent(loader)}`
+    ),
+  installModpack: (
+    id: string,
+    body: {
+      projectId: string;
+      versionId?: string;
+      name?: string;
+      summary?: string;
+      iconUrl?: string;
+      alignCore?: boolean;
+    }
+  ) => request<Modpack>("POST", `/api/servers/${id}/modpacks`, body),
+  retryModpack: (id: string, packId: string) =>
+    request<Modpack>("POST", `/api/servers/${id}/modpacks/${packId}/retry`),
+  deleteModpack: (id: string, packId: string) =>
+    request<{ status: string }>("DELETE", `/api/servers/${id}/modpacks/${packId}`),
 
   modSources: () => request<string[]>("GET", "/api/mod-sources"),
   modCategories: (id: string) => request<ModCategory[]>("GET", `/api/servers/${id}/mods/categories`),
@@ -274,7 +364,14 @@ export const api = {
     ),
   installMod: (
     id: string,
-    body: { source: string; projectId: string; name: string; environment?: string }
+    body: {
+      source: string;
+      projectId: string;
+      name: string;
+      environment?: string;
+      /** Files the mod into a collection instead of leaving it standalone. */
+      modpackId?: string;
+    }
   ) => request<Addon>("POST", `/api/servers/${id}/mods/install`, body),
 
   searchResourcePacks: (id: string, q: string, offset = 0) =>
@@ -321,9 +418,33 @@ export const api = {
   removeServerWhitelist: (id: string, entryId: string) =>
     request<{ status: string }>("DELETE", `/api/servers/${id}/whitelist/${entryId}`),
 
-  studioLLM: () => request<{ providers: LLMProvider[] }>("GET", "/api/studio/llm"),
-  saveStudioLLM: (providers: LLMProvider[]) =>
-    request<{ providers: LLMProvider[] }>("PUT", "/api/studio/llm", { providers }),
+  studioLLM: () =>
+    request<{ providers: LLMProvider[]; autoCompactTokens: number }>("GET", "/api/studio/llm"),
+  saveStudioLLM: (providers: LLMProvider[], autoCompactTokens = 0) =>
+    request<{ providers: LLMProvider[]; autoCompactTokens: number }>("PUT", "/api/studio/llm", {
+      providers,
+      autoCompactTokens,
+    }),
+  studioSearch: () =>
+    request<{ provider: string; baseUrl: string; hasKey: boolean }>("GET", "/api/studio/search"),
+  saveStudioSearch: (body: { provider: string; baseUrl?: string; apiKey?: string }) =>
+    request<{ provider: string; baseUrl: string; hasKey: boolean }>("PUT", "/api/studio/search", body),
+
+  studioCaches: () => request<CacheStatus>("GET", "/api/studio/caches"),
+  exportStudioCache: (platform: string, mcVersion: string) =>
+    request<{ status: string }>("POST", "/api/studio/caches/export", { platform, mcVersion }),
+  importStudioCache: (name: string) =>
+    request<{ status: string }>("POST", `/api/studio/caches/${encodeURIComponent(name)}/import`),
+  deleteStudioCache: (name: string) =>
+    request<{ status: string }>("DELETE", `/api/studio/caches/${encodeURIComponent(name)}`),
+  uploadStudioCache: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<{ status: string }>("POST", "/api/studio/caches/upload", fd);
+  },
+  studioCacheDownloadUrl: (name: string) =>
+    `/api/studio/caches/${encodeURIComponent(name)}/download?token=${token.get()}`,
+
   studioMods: () => request<StudioMod[]>("GET", "/api/studio/mods"),
   createStudioMod: (body: { name: string; description: string; platform: string; mcVersion: string }) =>
     request<StudioMod>("POST", "/api/studio/mods", body),
@@ -368,7 +489,7 @@ export type PanelEvent = { type: string; ts: number; data: any };
 export function subscribeEvents(onEvent: (ev: PanelEvent) => void): () => void {
   const url = `/api/events?token=${token.get()}`;
   const es = new EventSource(url);
-  const types = ["status", "notification", "metric", "console", "audit"];
+  const types = ["status", "notification", "metric", "console", "audit", "modpack"];
   for (const t of types) {
     es.addEventListener(t, (e) => {
       try {

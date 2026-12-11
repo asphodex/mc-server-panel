@@ -1,10 +1,25 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, StudioMod } from "../api";
+import { api, CacheStatus, StudioMod } from "../api";
 import { useApp } from "../store";
-import { Empty, Modal, Spinner, fmtTime, loaderIcon } from "../lib";
+import { Empty, Modal, Spinner, fmtBytes, fmtTime, loaderIcon } from "../lib";
 
 export default function Studio() {
+  const [tab, setTab] = useState<"mods" | "caches">("mods");
+  return (
+    <div>
+      <div className="studio-tabs" style={{ marginBottom: 18 }}>
+        <button className={tab === "mods" ? "active" : ""} onClick={() => setTab("mods")}>Mods</button>
+        <button className={tab === "caches" ? "active" : ""} onClick={() => setTab("caches")}>
+          Toolchain caches
+        </button>
+      </div>
+      {tab === "mods" ? <ModsTab /> : <CachesTab />}
+    </div>
+  );
+}
+
+function ModsTab() {
   const nav = useNavigate();
   const { pushToast } = useApp();
   const [mods, setMods] = useState<StudioMod[] | null>(null);
@@ -76,6 +91,147 @@ export default function Studio() {
       )}
 
       {create && <CreateModal onClose={() => setCreate(false)} onCreated={(id) => nav(`/studio/${id}`)} />}
+    </div>
+  );
+}
+
+function CachesTab() {
+  const { pushToast } = useApp();
+  const [status, setStatus] = useState<CacheStatus | null>(null);
+  const [versions, setVersions] = useState<string[]>([]);
+  const [exportVersion, setExportVersion] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(async () => {
+    setStatus(await api.studioCaches());
+  }, []);
+
+  useEffect(() => {
+    load();
+    api.versions("neoforge").then((v) => {
+      setVersions(v);
+      if (v.length) setExportVersion(v[0]);
+    });
+    // Export/import run in the background; refresh while one is in flight.
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  async function doExport() {
+    try {
+      await api.exportStudioCache("neoforge", exportVersion);
+      pushToast({ level: "info", title: "Packing the cache…", msg: "This takes a minute for ~500 MB" });
+      load();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Export failed", msg: ex.message });
+    }
+  }
+  async function doImport(name: string) {
+    try {
+      await api.importStudioCache(name);
+      pushToast({ level: "info", title: `Applying ${name}…` });
+      load();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Import failed", msg: ex.message });
+    }
+  }
+  async function doDelete(name: string) {
+    if (!confirm(`Delete bundle ${name}? The live build cache is not affected.`)) return;
+    try {
+      await api.deleteStudioCache(name);
+      load();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Delete failed", msg: ex.message });
+    }
+  }
+  async function doUpload(file: File) {
+    try {
+      pushToast({ level: "info", title: `Uploading ${file.name}…` });
+      await api.uploadStudioCache(file);
+      pushToast({ level: "success", title: "Bundle uploaded" });
+      load();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Upload failed", msg: ex.message });
+    }
+  }
+
+  if (!status) return <div className="center-load"><Spinner /></div>;
+  const bundles = status.bundles || [];
+
+  return (
+    <div>
+      <div className="page-head">
+        <div>
+          <div className="page-title">Toolchain caches</div>
+          <div className="page-sub">
+            The first build of a Minecraft version decompiles the game — minutes of CPU and several GB of RAM.
+            Export that work once, ship the bundle with the project, and every server picks it up automatically.
+          </div>
+        </div>
+        <div className="toolbar" style={{ display: "flex", gap: 8 }}>
+          <input ref={fileRef} type="file" accept=".gz,.tar.gz" style={{ display: "none" }}
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) doUpload(f); e.target.value = ""; }} />
+          <button className="btn btn-sm" onClick={() => fileRef.current?.click()} disabled={status.busy}>
+            ⬆ Upload bundle
+          </button>
+          <button className="btn btn-sm" onClick={load}>↻ Refresh</button>
+        </div>
+      </div>
+
+      <div className="glass card" style={{ marginBottom: 18 }}>
+        <div style={{ fontWeight: 650, marginBottom: 6 }}>Live build cache</div>
+        <div className="muted" style={{ marginBottom: 14 }}>
+          {fmtBytes(status.liveBytes)} in this panel's build cache. Bundles are stored in{" "}
+          <span className="kbd">{status.dir}</span> (change with <span className="kbd">STUDIO_CACHE_DIR</span>).
+        </div>
+        {status.busy ? (
+          <div className="status status-starting"><span className="dot" /> {status.activity}</div>
+        ) : (
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <select value={exportVersion} onChange={(e) => setExportVersion(e.target.value)}
+              style={{ width: "auto" }}>
+              {versions.map((v) => <option key={v} value={v}>neoforge · MC {v}</option>)}
+            </select>
+            <button className="btn btn-sm btn-primary" onClick={doExport} disabled={!exportVersion}>
+              ⬇ Export current cache as bundle
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="glass card">
+        <div style={{ fontWeight: 650, marginBottom: 10 }}>
+          Bundles {bundles.length > 0 && `(${bundles.length})`}
+        </div>
+        {bundles.length === 0 ? (
+          <Empty icon="📦" text="No bundles yet. Build a mod once, then export the cache here." />
+        ) : (
+          <div className="list">
+            {bundles.map((b) => (
+              <div className="list-row" key={b.name}>
+                <div className="grow">
+                  <div style={{ fontSize: 13.5 }}>
+                    <b>{loaderIcon(b.platform)} {b.platform} · MC {b.mcVersion}</b>
+                    {b.installed && (
+                      <span className="status status-running" style={{ marginLeft: 10 }}>
+                        <span className="dot" /> applied
+                      </span>
+                    )}
+                  </div>
+                  <div className="muted">{b.name} · {fmtBytes(b.sizeBytes)} · {fmtTime(b.createdAt)}</div>
+                </div>
+                {!b.installed && (
+                  <button className="btn btn-sm btn-primary" onClick={() => doImport(b.name)} disabled={status.busy}>
+                    Apply
+                  </button>
+                )}
+                <a className="btn btn-sm" href={api.studioCacheDownloadUrl(b.name)}>⬇</a>
+                <button className="btn btn-sm btn-danger" onClick={() => doDelete(b.name)}>Delete</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

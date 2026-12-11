@@ -53,8 +53,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("studio workspace: %v", err)
 	}
+	caches, err := studio.NewCacheStore(cfg.StudioCache, studioWS, func(level, msg string) {
+		bus.Publish("notification", map[string]any{"level": level, "title": msg})
+		bus.Publish("studio", map[string]any{"modId": "", "kind": "caches"})
+	})
+	if err != nil {
+		log.Fatalf("studio cache directory: %v", err)
+	}
+	log.Printf("toolchain cache directory: %s", caches.Dir)
+
 	panelStore := store.New(database.Pool)
-	agent := studio.NewAgent(panelStore, bus, studioWS, studio.NewBuilder(cfg.StudioImage))
+	agent := studio.NewAgent(panelStore, bus, studioWS,
+		studio.NewBuilder(cfg.StudioImage, cfg.DataDir, cfg.StudioMount, studio.Limits{
+			Memory: cfg.StudioMemory,
+			Swap:   cfg.StudioSwap,
+			CPUs:   cfg.StudioCPUs,
+		}))
 	app := &api.App{
 		Cfg:       cfg,
 		Store:     panelStore,
@@ -67,8 +81,10 @@ func main() {
 		Audit:     audit.New(database.Pool, bus),
 		StudioWS:  studioWS,
 		Agent:     agent,
+		Caches:    caches,
 		WebFS:     webAssets(),
 	}
+	agent.Caches = caches
 	agent.OnBuild = app.DistributeStudioJar
 
 	srv := &http.Server{

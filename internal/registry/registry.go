@@ -82,6 +82,19 @@ func FilterForResourcePack(mcVersion string) Filter {
 	}
 }
 
+// FilterForModpack builds a Filter for browsing Modrinth modpacks. Either
+// constraint may be left empty to browse without narrowing by it.
+func FilterForModpack(mcVersion, loader string) Filter {
+	f := Filter{
+		Loader: loader, MCVersion: mcVersion, Kind: "modpack",
+		ProjType: "modpack", CFClassID: 4471,
+	}
+	if loader != "" {
+		f.Cats = []string{loader}
+	}
+	return f
+}
+
 // Registry dispatches to the available sources.
 type Registry struct {
 	client *http.Client

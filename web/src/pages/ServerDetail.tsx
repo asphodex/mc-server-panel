@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, Server, Addon, World, ModResult, ModCategory, WhitelistEntry } from "../api";
+import {
+  api,
+  Server,
+  Addon,
+  Modpack,
+  PackVersion,
+  World,
+  ModResult,
+  ModCategory,
+  WhitelistEntry,
+} from "../api";
 import { subscribeConsole } from "../api";
-import { useApp } from "../store";
+import { useApp, PackProgress } from "../store";
 import { StatusBadge, loaderIcon, fmtUptime, fmtBytes, Spinner, Empty, Modal } from "../lib";
 
 const TABS = ["Console", "Properties", "Add-ons", "Resource Pack", "Whitelist", "Core & World", "Settings"];
@@ -244,21 +254,37 @@ function PropertiesTab({ server, onSaved }: { server: Server; onSaved: () => voi
 }
 
 // --- Add-ons ---
+// Add-ons are shown in two tiers: one card per installed modpack, holding the
+// mods that pack brought, and a final card for everything installed on its own.
 function AddonsTab({ server }: { server: Server }) {
-  const { pushToast } = useApp();
+  const { pushToast, packs: live } = useApp();
   const [addons, setAddons] = useState<Addon[]>([]);
-  const [browse, setBrowse] = useState(false);
+  const [packs, setPacks] = useState<Modpack[]>([]);
+  // browseInto holds the collection a browsed mod should join ("" = standalone,
+  // null = the browser is closed).
+  const [browseInto, setBrowseInto] = useState<string | null>(null);
+  const [browsePacks, setBrowsePacks] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const isMod = ["fabric", "forge", "neoforge"].includes(server.loader);
   const isVanilla = server.loader === "vanilla";
   const kind = isMod ? "mod" : isVanilla ? "datapack" : "plugin";
 
   async function load() {
-    setAddons(await api.addons(server.id));
+    const [a, p] = await Promise.all([api.addons(server.id), api.modpacks(server.id)]);
+    setAddons(a);
+    setPacks(p);
   }
   useEffect(() => {
     load();
   }, [server.id]);
+
+  // A background install reports itself over SSE. Refetch when one of this
+  // server's packs reaches a new state — progress ticks keep the same status,
+  // so they update the bar without a round trip.
+  const liveStates = packs.map((p) => live[p.id]?.status || "-").join(",");
+  useEffect(() => {
+    if (liveStates.includes("ready") || liveStates.includes("failed")) load();
+  }, [liveStates]);
 
   async function upload(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
@@ -273,53 +299,75 @@ function AddonsTab({ server }: { server: Server }) {
     e.target.value = "";
   }
 
-  async function remove(a: Addon) {
-    if (!confirm(`Remove ${a.name}?`)) return;
-    await api.deleteAddon(server.id, a.id);
-    await load();
-  }
+  const standalone = addons.filter((a) => !a.modpackId);
 
   return (
-    <div className="glass card">
-      <div className="toolbar" style={{ marginBottom: 16 }}>
-        <div>
-          <div style={{ fontWeight: 600 }}>{isMod ? "Mods" : isVanilla ? "Data packs" : "Plugins"}</div>
-          <div className="muted">
-            {isMod ? "Loader mods" : isVanilla ? "Vanilla data packs" : "Bukkit/Paper plugins"} are packed into exports.
-          </div>
-        </div>
-        <div className="spacer" />
-        {isMod && (
-          <a className="btn" href={api.clientPackUrl(server.id)} title="Download the client-side mods as a zip">
-            ⬇ Client pack
-          </a>
-        )}
-        <input type="file" accept=".jar,.zip" ref={fileRef} onChange={upload} hidden />
-        <button className="btn" onClick={() => fileRef.current?.click()}>⤓ Upload</button>
-        <button className="btn btn-primary" onClick={() => setBrowse(true)}>🔍 Browse {kind}s</button>
-      </div>
-      {addons.length === 0 ? (
-        <Empty icon="🧩" text={`No ${kind}s installed yet.`} />
-      ) : (
-        <div className="list">
-          {addons.map((a) => (
-            <div className="list-row" key={a.id}>
-              <span style={{ fontSize: 18 }}>🧩</span>
-              <div className="grow">
-                <div style={{ fontWeight: 600 }}>{a.name}</div>
-                <div className="muted">{a.filename} · {fmtBytes(a.sizeBytes)}{a.sourceUrl && " · from URL"}</div>
-              </div>
-              <span className="loader-chip">{a.kind}</span>
-              <button className="btn btn-sm btn-danger" onClick={() => remove(a)}>Remove</button>
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div className="glass card">
+        <div className="toolbar">
+          <div>
+            <div style={{ fontWeight: 600 }}>Add-ons</div>
+            <div className="muted">
+              {isMod ? "Loader mods" : isVanilla ? "Vanilla data packs" : "Bukkit/Paper plugins"} and modpack
+              collections. Everything here is packed into exports.
             </div>
-          ))}
+          </div>
+          <div className="spacer" />
+          {isMod && (
+            <a className="btn" href={api.clientPackUrl(server.id)} title="Download the client-side mods as a zip">
+              ⬇ Client pack
+            </a>
+          )}
+          <input type="file" accept=".jar,.zip" ref={fileRef} onChange={upload} hidden />
+          <button className="btn" onClick={() => fileRef.current?.click()}>⤓ Upload</button>
+          <button className="btn" onClick={() => setBrowseInto("")}>🔍 Browse {kind}s</button>
+          <button className="btn btn-primary" onClick={() => setBrowsePacks(true)}>📦 Browse modpacks</button>
         </div>
-      )}
-      {browse && (
+      </div>
+
+      {packs.map((p) => (
+        <ModpackCard
+          key={p.id}
+          server={server}
+          pack={p}
+          live={live[p.id]}
+          addons={addons.filter((a) => a.modpackId === p.id)}
+          packs={packs}
+          onChanged={load}
+          onAddMods={() => setBrowseInto(p.id)}
+        />
+      ))}
+
+      <div className="glass card">
+        <div style={{ fontWeight: 600, marginBottom: 4 }}>Individually installed</div>
+        <div className="muted" style={{ marginBottom: 14 }}>
+          {kind}s added on their own, outside any collection.
+        </div>
+        {standalone.length === 0 ? (
+          <Empty icon="🧩" text={`No individual ${kind}s — browse or upload one above.`} />
+        ) : (
+          <div className="list">
+            {standalone.map((a) => (
+              <AddonRow key={a.id} server={server} addon={a} packs={packs} onChanged={load} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {browseInto !== null && (
         <BrowseModsModal
           server={server}
           kind={kind}
-          onClose={() => setBrowse(false)}
+          target={browseInto}
+          targetName={packs.find((p) => p.id === browseInto)?.name || ""}
+          onClose={() => setBrowseInto(null)}
+          onInstalled={load}
+        />
+      )}
+      {browsePacks && (
+        <BrowseModpacksModal
+          server={server}
+          onClose={() => setBrowsePacks(false)}
           onInstalled={load}
         />
       )}
@@ -327,14 +375,215 @@ function AddonsTab({ server }: { server: Server }) {
   );
 }
 
+// ModpackCard is one collection: its identity, its install progress while the
+// files are still coming down, and the mods it brought.
+function ModpackCard({
+  server,
+  pack,
+  live,
+  addons,
+  packs,
+  onChanged,
+  onAddMods,
+}: {
+  server: Server;
+  pack: Modpack;
+  live?: PackProgress;
+  addons: Addon[];
+  packs: Modpack[];
+  onChanged: () => void;
+  onAddMods: () => void;
+}) {
+  const { pushToast } = useApp();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const status = live?.status ?? pack.status;
+  const progress = live?.progress ?? pack.progress;
+  const total = live?.total ?? pack.total;
+  const error = live?.error ?? pack.error;
+  const installing = status === "installing";
+  const enabled = addons.filter((a) => a.enabled).length;
+
+  async function remove() {
+    if (!confirm(`Remove "${pack.name}" and the ${addons.length} mods it installed?`)) return;
+    setBusy(true);
+    try {
+      await api.deleteModpack(server.id, pack.id);
+      onChanged();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Could not remove modpack", msg: ex.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retry() {
+    setBusy(true);
+    try {
+      await api.retryModpack(server.id, pack.id);
+      pushToast({ level: "info", title: `Resuming ${pack.name}…` });
+      onChanged();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Could not retry", msg: ex.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="glass card">
+      <div className="toolbar" style={{ alignItems: "flex-start" }}>
+        {pack.iconUrl ? (
+          <img src={pack.iconUrl} width={42} height={42} style={{ borderRadius: 10, objectFit: "cover" }} />
+        ) : (
+          <span style={{ fontSize: 26 }}>📦</span>
+        )}
+        <div className="grow" style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 650, display: "flex", alignItems: "center", gap: 10 }}>
+            {pack.name}
+            {pack.versionName && <span className="chip">{pack.versionName}</span>}
+            {status === "failed" && <span className="chip chip-bad">install failed</span>}
+          </div>
+          <div className="muted" style={{ marginTop: 3 }}>
+            {installing
+              ? `Downloading ${progress} of ${total || "?"} files…`
+              : `${addons.length} mods · ${enabled} enabled`}
+            {pack.loader && ` · ${pack.loader} ${pack.mcVersion}`}
+          </div>
+          {installing && (
+            <div className="bar" style={{ marginTop: 10 }}>
+              <span style={{ width: `${total ? Math.round((progress / total) * 100) : 5}%` }} />
+            </div>
+          )}
+          {status === "failed" && error && (
+            <div className="muted" style={{ marginTop: 8, color: "var(--red)" }}>{error}</div>
+          )}
+          {!installing && (pack.loader !== server.loader || pack.mcVersion !== server.mcVersion) && pack.loader && (
+            <div className="muted" style={{ marginTop: 8, color: "var(--amber)" }}>
+              Built for {pack.loader} {pack.mcVersion}, but this server runs {server.loader} {server.mcVersion} —
+              switch the core in Core &amp; World or these mods will not load.
+            </div>
+          )}
+        </div>
+        {status === "failed" && (
+          <button className="btn btn-sm" onClick={retry} disabled={busy}>↻ Retry</button>
+        )}
+        {!installing && (
+          <button className="btn btn-sm" onClick={onAddMods}>+ Add mod</button>
+        )}
+        <button className="btn btn-sm btn-danger" onClick={remove} disabled={busy || installing}>
+          {busy ? <Spinner /> : "Remove pack"}
+        </button>
+        <button className="btn btn-sm btn-ghost" onClick={() => setOpen(!open)} disabled={!addons.length}>
+          {open ? "▲ Hide" : `▼ ${addons.length} mods`}
+        </button>
+      </div>
+      {open && (
+        <div className="list" style={{ marginTop: 12 }}>
+          {addons.map((a) => (
+            <AddonRow key={a.id} server={server} addon={a} packs={packs} onChanged={onChanged} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// AddonRow renders one add-on with the controls that make a set editable:
+// switch it off without losing the download, move it between collections, or
+// remove it outright.
+function AddonRow({
+  server,
+  addon,
+  packs,
+  onChanged,
+}: {
+  server: Server;
+  addon: Addon;
+  packs: Modpack[];
+  onChanged: () => void;
+}) {
+  const { pushToast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const fromStudio = addon.sourceUrl.startsWith("studio:");
+
+  async function patch(body: { enabled?: boolean; modpackId?: string }) {
+    setBusy(true);
+    try {
+      await api.updateAddon(server.id, addon.id, body);
+      onChanged();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Could not update add-on", msg: ex.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!confirm(`Remove ${addon.name}?`)) return;
+    setBusy(true);
+    try {
+      await api.deleteAddon(server.id, addon.id);
+      onChanged();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Could not remove add-on", msg: ex.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="list-row" style={{ opacity: addon.enabled ? 1 : 0.55 }}>
+      <span style={{ fontSize: 18 }}>{fromStudio ? "⚒" : "🧩"}</span>
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div style={{ fontWeight: 600 }}>{addon.name}</div>
+        <div className="muted">
+          {addon.filename} · {fmtBytes(addon.sizeBytes)}
+          {!addon.enabled && " · disabled"}
+          {fromStudio && " · linked from Mod Studio — updated on every build"}
+        </div>
+      </div>
+      {addon.environment && <span className="chip chip-env">{addon.environment}</span>}
+      {packs.length > 0 && (
+        <select
+          value={addon.modpackId}
+          onChange={(e) => patch({ modpackId: e.target.value })}
+          disabled={busy}
+          title="Move to another collection"
+          style={{ width: "auto", maxWidth: 170, padding: "5px 9px", fontSize: 12.5 }}
+        >
+          <option value="">Individual</option>
+          {packs.map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </select>
+      )}
+      <button
+        className="btn btn-sm"
+        onClick={() => patch({ enabled: !addon.enabled })}
+        disabled={busy}
+        title={addon.enabled ? "Switch off without deleting the file" : "Switch back on"}
+      >
+        {addon.enabled ? "Disable" : "Enable"}
+      </button>
+      <button className="btn btn-sm btn-danger" onClick={remove} disabled={busy}>Remove</button>
+    </div>
+  );
+}
+
 function BrowseModsModal({
   server,
   kind,
+  target,
+  targetName,
   onClose,
   onInstalled,
 }: {
   server: Server;
   kind: string;
+  /** Collection the installed mod joins; empty installs it standalone. */
+  target: string;
+  targetName: string;
   onClose: () => void;
   onInstalled: () => void;
 }) {
@@ -406,6 +655,7 @@ function BrowseModsModal({
         projectId: m.projectId,
         name: m.name,
         environment: m.environment,
+        modpackId: target,
       });
       pushToast({ level: "success", title: `Installed ${m.name}` });
       onInstalled();
@@ -418,7 +668,11 @@ function BrowseModsModal({
 
   return (
     <Modal
-      title={`Browse ${kind}s · ${server.loader} ${server.mcVersion}`}
+      title={
+        targetName
+          ? `Add ${kind}s to ${targetName}`
+          : `Browse ${kind}s · ${server.loader} ${server.mcVersion}`
+      }
       onClose={onClose}
       wide
     >
@@ -457,7 +711,8 @@ function BrowseModsModal({
       )}
       <div className="muted" style={{ marginBottom: 10 }}>
         Filtered to <b>{server.loader}</b> + <b>{server.mcVersion}</b>
-        {kind === "mod" && <> · client-only mods are hidden</>}. One click downloads &amp; installs.
+        {kind === "mod" && <> · client-only mods are hidden</>}. One click downloads &amp; installs
+        {targetName ? <> into <b>{targetName}</b></> : <> as an individual add-on</>}.
       </div>
       <div style={{ maxHeight: "52vh", overflowY: "auto" }} ref={scrollRef} onScroll={onScroll}>
         {loading ? (
@@ -513,6 +768,252 @@ function BrowseModsModal({
           </div>
         )}
       </div>
+    </Modal>
+  );
+}
+
+// BrowseModpacksModal searches Modrinth modpacks and installs one as a new
+// collection. Picking a pack loads its version list so an older release can be
+// pinned instead of always taking the newest.
+function BrowseModpacksModal({
+  server,
+  onClose,
+  onInstalled,
+}: {
+  server: Server;
+  onClose: () => void;
+  onInstalled: () => void;
+}) {
+  const { pushToast } = useApp();
+  const [q, setQ] = useState("");
+  const [anyVersion, setAnyVersion] = useState(false);
+  const [results, setResults] = useState<ModResult[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [picked, setPicked] = useState<ModResult | null>(null);
+  const [versions, setVersions] = useState<PackVersion[] | null>(null);
+  const [versionId, setVersionId] = useState("");
+  const [alignCore, setAlignCore] = useState(true);
+  const [installing, setInstalling] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // "any" widens the search past the server's own loader and version — a pack
+  // can bring its own core with it.
+  const scope = anyVersion ? "any" : "";
+
+  async function run(offset: number) {
+    const replace = offset === 0;
+    replace ? setLoading(true) : setLoadingMore(true);
+    try {
+      const res = await api.searchModpacks(server.id, q, offset, scope, scope);
+      setTotal(res.total);
+      setResults((prev) => (replace ? res.results : [...prev, ...res.results]));
+    } catch (ex: any) {
+      if (replace) {
+        pushToast({ level: "error", title: "Search failed", msg: ex.message });
+        setResults([]);
+        setTotal(0);
+      }
+    } finally {
+      replace ? setLoading(false) : setLoadingMore(false);
+    }
+  }
+  function search() {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    run(0);
+  }
+  useEffect(() => {
+    search();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anyVersion]);
+
+  function onScroll() {
+    const el = scrollRef.current;
+    if (!el || loading || loadingMore || results.length >= total) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 140) run(results.length);
+  }
+
+  // Load the version list for the picked pack and preselect the newest one that
+  // already fits this server, falling back to the newest overall.
+  async function pick(m: ModResult) {
+    setPicked(m);
+    setVersions(null);
+    setVersionId("");
+    try {
+      const vers = await api.modpackVersions(server.id, m.projectId);
+      setVersions(vers);
+      const fits = vers.find(
+        (v) => v.gameVersions.includes(server.mcVersion) && v.loaders.includes(server.loader)
+      );
+      const chosen = fits || vers[0];
+      setVersionId(chosen?.id || "");
+      setAlignCore(!fits);
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Could not load versions", msg: ex.message });
+      setVersions([]);
+    }
+  }
+
+  const version = versions?.find((v) => v.id === versionId);
+  const fits =
+    !!version && version.gameVersions.includes(server.mcVersion) && version.loaders.includes(server.loader);
+
+  async function install() {
+    if (!picked) return;
+    setInstalling(true);
+    try {
+      await api.installModpack(server.id, {
+        projectId: picked.projectId,
+        versionId,
+        name: picked.name,
+        summary: picked.description,
+        iconUrl: picked.iconUrl,
+        alignCore,
+      });
+      pushToast({
+        level: "info",
+        title: `Installing ${picked.name}…`,
+        msg: "Downloading its mods in the background.",
+      });
+      onInstalled();
+      onClose();
+    } catch (ex: any) {
+      pushToast({ level: "error", title: "Install failed", msg: ex.message });
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  return (
+    <Modal title="Browse modpacks · Modrinth" onClose={onClose} wide>
+      <div className="toolbar" style={{ marginBottom: 12 }}>
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && search()}
+          placeholder="Search modpacks…"
+          autoFocus
+        />
+        <button className="btn btn-primary" onClick={search} disabled={loading}>
+          {loading ? <Spinner /> : "Search"}
+        </button>
+      </div>
+      <div className="muted" style={{ marginBottom: 12 }}>
+        <label>
+          <input
+            type="checkbox"
+            checked={anyVersion}
+            onChange={(e) => setAnyVersion(e.target.checked)}
+            style={{ width: "auto", marginRight: 8, verticalAlign: "middle" }}
+          />
+          Show packs for every loader and version (the server core can be switched to match)
+        </label>
+      </div>
+
+      <div style={{ maxHeight: picked ? "34vh" : "52vh", overflowY: "auto" }} ref={scrollRef} onScroll={onScroll}>
+        {loading ? (
+          <div className="center-load" style={{ height: 160 }}><Spinner /></div>
+        ) : results.length === 0 ? (
+          <Empty icon="📦" text="No modpacks found — try another search term." />
+        ) : (
+          <div className="list">
+            {results.map((m) => (
+              <div
+                className="list-row"
+                key={m.projectId}
+                style={{
+                  cursor: "pointer",
+                  background: picked?.projectId === m.projectId ? "var(--accent-dim)" : undefined,
+                }}
+                onClick={() => pick(m)}
+              >
+                {m.iconUrl ? (
+                  <img src={m.iconUrl} width={38} height={38} style={{ borderRadius: 9, objectFit: "cover" }} />
+                ) : (
+                  <span style={{ fontSize: 22 }}>📦</span>
+                )}
+                <div className="grow" style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {m.name} <span className="muted" style={{ fontWeight: 400 }}>by {m.author}</span>
+                  </div>
+                  <div className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {m.description}
+                  </div>
+                  <div className="chips" style={{ marginTop: 6 }}>
+                    <span className="muted">⬇ {m.downloads.toLocaleString()}</span>
+                    {(m.categories || []).slice(0, 3).map((c) => (
+                      <span key={c} className="chip">{c}</span>
+                    ))}
+                  </div>
+                </div>
+                <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); pick(m); }}>
+                  {picked?.projectId === m.projectId ? "Selected" : "Choose"}
+                </button>
+              </div>
+            ))}
+            <div style={{ textAlign: "center", padding: "16px 0 4px" }}>
+              {loadingMore ? (
+                <Spinner />
+              ) : results.length < total ? (
+                <button className="btn btn-sm btn-ghost" onClick={() => run(results.length)}>Load more</button>
+              ) : (
+                <span className="muted">{results.length} of {total}</span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {picked && (
+        <div className="glass-soft" style={{ padding: 14, marginTop: 14 }}>
+          <div style={{ fontWeight: 650, marginBottom: 10 }}>{picked.name}</div>
+          {versions === null ? (
+            <div className="muted"><Spinner /> Loading versions…</div>
+          ) : versions.length === 0 ? (
+            <div className="muted">This project has no downloadable .mrpack version.</div>
+          ) : (
+            <>
+              <div className="field" style={{ marginBottom: 12 }}>
+                <label>Version</label>
+                <select value={versionId} onChange={(e) => setVersionId(e.target.value)}>
+                  {versions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.versionNumber || v.name} · MC {v.gameVersions.join(", ")} · {v.loaders.join(", ")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {version && !fits && (
+                <div className="muted" style={{ marginBottom: 10, color: "var(--amber)" }}>
+                  This version targets {version.loaders.join("/")} {version.gameVersions.join(", ")}, while the
+                  server runs {server.loader} {server.mcVersion}.
+                </div>
+              )}
+              <div className="field" style={{ marginBottom: 12 }}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={alignCore}
+                    onChange={(e) => setAlignCore(e.target.checked)}
+                    style={{ width: "auto", marginRight: 8, verticalAlign: "middle" }}
+                  />
+                  Switch the server core to the loader and version the pack needs
+                </label>
+              </div>
+              <div className="toolbar">
+                <span className="muted">
+                  Installs as its own collection — existing mods and other packs stay untouched.
+                </span>
+                <div className="spacer" />
+                <button className="btn btn-primary" onClick={install} disabled={installing || !versionId}>
+                  {installing ? <Spinner /> : "Install modpack"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </Modal>
   );
 }

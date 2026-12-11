@@ -63,10 +63,13 @@ type World struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// Addon is a mod or plugin attached to a server.
+// Addon is a mod or plugin attached to a server. ModpackID is empty for
+// individually installed add-ons and otherwise names the collection the add-on
+// came in with.
 type Addon struct {
 	ID          string    `json:"id"`
 	ServerID    string    `json:"serverId"`
+	ModpackID   string    `json:"modpackId"`
 	Name        string    `json:"name"`
 	Filename    string    `json:"filename"`
 	Kind        string    `json:"kind"` // mod | plugin | datapack
@@ -75,6 +78,38 @@ type Addon struct {
 	Enabled     bool      `json:"enabled"`
 	SizeBytes   int64     `json:"sizeBytes"`
 	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// Modpack install states.
+const (
+	PackInstalling = "installing"
+	PackReady      = "ready"
+	PackFailed     = "failed"
+)
+
+// Modpack is a Modrinth modpack installed on a server: a named collection of
+// add-ons plus the config/override files that came with it. Several packs can
+// live on one server side by side, and each keeps its own add-on list so the
+// mods it brought stay editable and separate from individually installed ones.
+type Modpack struct {
+	ID            string    `json:"id"`
+	ServerID      string    `json:"serverId"`
+	Name          string    `json:"name"`
+	Source        string    `json:"source"` // modrinth
+	ProjectID     string    `json:"projectId"`
+	VersionID     string    `json:"versionId"`
+	VersionName   string    `json:"versionName"`
+	Summary       string    `json:"summary"`
+	IconURL       string    `json:"iconUrl"`
+	MCVersion     string    `json:"mcVersion"`
+	Loader        string    `json:"loader"`
+	LoaderVersion string    `json:"loaderVersion"`
+	Status        string    `json:"status"` // installing | ready | failed
+	Error         string    `json:"error"`
+	Progress      int       `json:"progress"`
+	Total         int       `json:"total"`
+	Files         []string  `json:"files"` // non-addon files, relative to the server dir
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 // LoginAttempt is a single recorded failed login attempt.
@@ -125,8 +160,9 @@ type StudioMod struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 
 	// Runtime fields, not persisted.
-	Running bool     `json:"running"` // an agent run is in progress
-	Links   []string `json:"links,omitempty"`
+	Running  bool     `json:"running"`  // an agent run is in progress
+	Building bool     `json:"building"` // a sandbox build is in progress
+	Links    []string `json:"links,omitempty"`
 }
 
 // ChatBlock is one piece of a studio chat message. Type is one of:

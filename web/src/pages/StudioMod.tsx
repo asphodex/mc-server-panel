@@ -16,6 +16,7 @@ import {
   subscribeStudio,
 } from "../api";
 import { useApp } from "../store";
+import { Markdown } from "../markdown";
 import { Spinner, fmtTime, loaderIcon } from "../lib";
 
 const MODEL_KEY = "mcpanel_studio_model";
@@ -33,6 +34,7 @@ export default function StudioModPage() {
   const [liveText, setLiveText] = useState("");
   const [liveReasoning, setLiveReasoning] = useState("");
   const [building, setBuilding] = useState(false);
+  const [buildLog, setBuildLog] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState(localStorage.getItem(MODEL_KEY) || "");
   const [input, setInput] = useState("");
@@ -44,6 +46,8 @@ export default function StudioModPage() {
       const r = await api.studioMod(id);
       setMod(r.mod);
       setDocs(r.docs);
+      // A page opened mid-build must show it as running, not finished.
+      setBuilding(r.mod.building);
     } catch {
       nav("/studio");
     }
@@ -99,10 +103,19 @@ export default function StudioModPage() {
           break;
         case "buildStart":
           setBuilding(true);
+          setBuildLog([]);
+          setTab("builds");
+          break;
+        case "buildLog":
+          // Keep the tail only: a first build emits thousands of lines.
+          setBuildLog((prev) => [...prev, ...(ev.lines || [])].slice(-2000));
           break;
         case "buildEnd":
           setBuilding(false);
           loadMod();
+          break;
+        case "compacting":
+          pushToast({ level: "info", title: "Auto-compacting context…", msg: `≈${Math.round((ev.tokens || 0) / 1000)}k tokens` });
           break;
         case "history":
         case "stopped":
@@ -198,7 +211,7 @@ export default function StudioModPage() {
                 <pre>{liveReasoning}</pre>
               </details>
             )}
-            {liveText && <div className="studio-msg assistant"><pre>{liveText}</pre></div>}
+            {liveText && <div className="studio-msg assistant"><Markdown text={liveText} /></div>}
             {running && !liveText && !liveReasoning && (
               <div className="muted" style={{ padding: "6px 10px" }}><Spinner /> thinking…</div>
             )}
@@ -249,7 +262,7 @@ export default function StudioModPage() {
           {tab === "files" ? (
             <FilesPane modId={id} reloadSignal={filesTick} />
           ) : (
-            <BuildsPane modId={id} building={building} />
+            <BuildsPane modId={id} building={building} liveLog={buildLog} />
           )}
         </div>
       </div>
@@ -268,7 +281,7 @@ function MessageView({ msg, all, running }: { msg: StudioMessage; all: StudioMes
     return (
       <details className="studio-summary">
         <summary>📝 Context summary (history was compacted)</summary>
-        <pre>{textOf(msg.blocks)}</pre>
+        <Markdown text={textOf(msg.blocks)} />
       </details>
     );
   }
@@ -283,7 +296,8 @@ function MessageView({ msg, all, running }: { msg: StudioMessage; all: StudioMes
               <pre>{b.text}</pre>
             </details>
           );
-        if (b.type === "text") return <div key={i} className="studio-msg assistant"><pre>{b.text}</pre></div>;
+        if (b.type === "text")
+          return <div key={i} className="studio-msg assistant"><Markdown text={b.text || ""} /></div>;
         if (b.type === "tool_call") return <ToolChip key={i} call={b} all={all} running={running} />;
         return null;
       })}
@@ -432,14 +446,28 @@ function FilesPane({ modId, reloadSignal }: { modId: string; reloadSignal: numbe
 
 // --- builds pane ---
 
-function BuildsPane({ modId, building }: { modId: string; building: boolean }) {
+function BuildsPane({
+  modId,
+  building,
+  liveLog,
+}: {
+  modId: string;
+  building: boolean;
+  liveLog: string[];
+}) {
   const { pushToast } = useApp();
   const [builds, setBuilds] = useState<StudioBuild[] | null>(null);
+  const liveEndRef = useRef<HTMLDivElement>(null);
+  const [follow, setFollow] = useState(true);
 
   const load = useCallback(() => {
     api.studioBuilds(modId).then(setBuilds);
   }, [modId]);
   useEffect(load, [load, building]);
+
+  useEffect(() => {
+    if (follow) liveEndRef.current?.scrollIntoView({ block: "nearest" });
+  }, [liveLog, follow]);
 
   async function buildNow() {
     try {
@@ -456,6 +484,29 @@ function BuildsPane({ modId, building }: { modId: string; building: boolean }) {
       <button className="btn btn-sm btn-primary" onClick={buildNow} disabled={building} style={{ marginBottom: 12 }}>
         {building ? <><Spinner /> Building…</> : "⚒ Build now"}
       </button>
+
+      {(building || liveLog.length > 0) && (
+        <div className={`studio-build live ${building ? "running" : ""}`} style={{ marginBottom: 12 }}>
+          <div className="studio-live-head">
+            <span className={`status ${building ? "status-starting" : "status-stopped"}`}>
+              <span className="dot" /> {building ? "building" : "finished"}
+            </span>
+            <span className="muted">{liveLog.length} lines</span>
+            <span style={{ flex: 1 }} />
+            <label className="muted" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)}
+                style={{ width: "auto", margin: 0 }} />
+              follow
+            </label>
+          </div>
+          <pre className="studio-build-log live">
+            {liveLog.length === 0
+              ? "Starting the sandbox container… the first build of an MC version downloads and decompiles Minecraft and can take 10+ minutes."
+              : liveLog.join("\n")}
+            <div ref={liveEndRef} />
+          </pre>
+        </div>
+      )}
       {builds.length === 0 ? (
         <div className="muted">No builds yet.</div>
       ) : (

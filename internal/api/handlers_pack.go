@@ -26,6 +26,7 @@ type packManifest struct {
 	JVMArgs       string            `json:"jvmArgs"`
 	Properties    map[string]string `json:"properties"`
 	Addons        []packAddon       `json:"addons"`
+	Modpacks      []packCollection  `json:"modpacks,omitempty"`
 }
 
 type packAddon struct {
@@ -33,6 +34,27 @@ type packAddon struct {
 	Filename  string `json:"filename"`
 	Kind      string `json:"kind"`
 	SourceURL string `json:"sourceUrl"`
+	// ModpackID is the exporting panel's collection id; import maps it to a
+	// freshly created collection so the grouping survives the round trip.
+	ModpackID string `json:"modpackId,omitempty"`
+	// Enabled is a pointer so bundles written before add-ons could be switched
+	// off still import as enabled rather than as a zero value.
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// packCollection carries an installed modpack through an export so the imported
+// server keeps its add-ons grouped instead of flattening them.
+type packCollection struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Source      string `json:"source"`
+	ProjectID   string `json:"projectId"`
+	VersionID   string `json:"versionId"`
+	VersionName string `json:"versionName"`
+	Summary     string `json:"summary"`
+	IconURL     string `json:"iconUrl"`
+	MCVersion   string `json:"mcVersion"`
+	Loader      string `json:"loader"`
 }
 
 // handleExportServer streams a .mcsp bundle (zip) of the server config + addons.
@@ -42,6 +64,7 @@ func (a *App) handleExportServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addons, _ := a.Store.ListAddons(r.Context(), sv.ID)
+	packs, _ := a.Store.ListModpacks(r.Context(), sv.ID)
 
 	man := packManifest{
 		FormatVersion: 1, Name: sv.Name, Loader: sv.Loader, MCVersion: sv.MCVersion,
@@ -49,7 +72,18 @@ func (a *App) handleExportServer(w http.ResponseWriter, r *http.Request) {
 		JVMArgs: sv.JVMArgs, Properties: sv.Properties,
 	}
 	for _, ad := range addons {
-		man.Addons = append(man.Addons, packAddon{Name: ad.Name, Filename: ad.Filename, Kind: ad.Kind, SourceURL: ad.SourceURL})
+		enabled := ad.Enabled
+		man.Addons = append(man.Addons, packAddon{
+			Name: ad.Name, Filename: ad.Filename, Kind: ad.Kind,
+			SourceURL: ad.SourceURL, ModpackID: ad.ModpackID, Enabled: &enabled,
+		})
+	}
+	for _, p := range packs {
+		man.Modpacks = append(man.Modpacks, packCollection{
+			ID: p.ID, Name: p.Name, Source: p.Source, ProjectID: p.ProjectID,
+			VersionID: p.VersionID, VersionName: p.VersionName, Summary: p.Summary,
+			IconURL: p.IconURL, MCVersion: p.MCVersion, Loader: p.Loader,
+		})
 	}
 
 	w.Header().Set("Content-Type", "application/zip")
@@ -63,11 +97,21 @@ func (a *App) handleExportServer(w http.ResponseWriter, r *http.Request) {
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(man)
 
+	// Disabled add-ons are packed too — the manifest remembers their state, so
+	// the imported server can switch them back on without a re-download.
 	dir := a.Storage.ServerDir(sv.ID)
+	packed := map[string]bool{}
 	for _, ad := range addons {
-		src := filepath.Join(dir, addonSubdir(sv.Loader, ad.Kind), ad.Filename)
-		if _, err := os.Stat(src); err == nil {
-			_ = addFileToZip(zw, src, filepath.ToSlash(filepath.Join("addons", ad.Kind, ad.Filename)))
+		entry := filepath.ToSlash(filepath.Join("addons", ad.Kind, ad.Filename))
+		if packed[entry] {
+			continue
+		}
+		src := addonPath(dir, sv.Loader, ad)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if addFileToZip(zw, src, entry) == nil {
+			packed[entry] = true
 		}
 	}
 	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.export", sv.ID, map[string]any{"name": sv.Name})
@@ -89,11 +133,13 @@ func (a *App) handleClientPack(w http.ResponseWriter, r *http.Request) {
 	dir := a.Storage.ServerDir(sv.ID)
 
 	var included []models.Addon
+	seen := map[string]bool{}
 	for _, ad := range addons {
-		if ad.Kind != "mod" || ad.Environment == "server" {
+		if ad.Kind != "mod" || ad.Environment == "server" || !ad.Enabled || seen[ad.Filename] {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(dir, addonSubdir(sv.Loader, ad.Kind), ad.Filename)); err == nil {
+		if _, err := os.Stat(addonPath(dir, sv.Loader, ad)); err == nil {
+			seen[ad.Filename] = true
 			included = append(included, ad)
 		}
 	}
@@ -112,8 +158,7 @@ func (a *App) handleClientPack(w http.ResponseWriter, r *http.Request) {
 		rw.Write([]byte(readme))
 	}
 	for _, ad := range included {
-		src := filepath.Join(dir, addonSubdir(sv.Loader, ad.Kind), ad.Filename)
-		_ = addFileToZip(zw, src, "mods/"+ad.Filename)
+		_ = addFileToZip(zw, addonPath(dir, sv.Loader, ad), "mods/"+ad.Filename)
 	}
 	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.client-pack", sv.ID,
 		map[string]any{"name": sv.Name, "mods": len(included)})
@@ -190,43 +235,87 @@ func (a *App) handleImportServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Unpack bundled addons.
+	// Recreate the collections first, so the add-ons below can be filed back
+	// into them under fresh ids.
+	packIDs := map[string]string{}
+	for _, c := range man.Modpacks {
+		pack := &models.Modpack{
+			ID: newID(), ServerID: sv.ID, Name: c.Name, Source: firstNonEmpty(c.Source, "modrinth"),
+			ProjectID: c.ProjectID, VersionID: c.VersionID, VersionName: c.VersionName,
+			Summary: c.Summary, IconURL: c.IconURL, MCVersion: c.MCVersion, Loader: c.Loader,
+			Status: models.PackReady,
+		}
+		if err := a.Store.CreateModpack(r.Context(), pack); err == nil {
+			packIDs[c.ID] = pack.ID
+		}
+	}
+
+	// Unpack bundled addons. The manifest drives this rather than the archive
+	// listing, because two collections may share one jar and so need a row each.
+	entries := map[string]*zip.File{}
 	for _, f := range zr.File {
-		if !hasPrefix(f.Name, "addons/") || f.FileInfo().IsDir() {
+		if hasPrefix(f.Name, "addons/") && !f.FileInfo().IsDir() {
+			entries[f.Name] = f
+		}
+	}
+	unpacked := map[string]int64{}
+	for _, meta := range man.Addons {
+		name := filepath.ToSlash(filepath.Join("addons", meta.Kind, meta.Filename))
+		f, ok := entries[name]
+		if !ok {
 			continue
 		}
-		var meta *packAddon
-		base := filepath.Base(f.Name)
-		for i := range man.Addons {
-			if man.Addons[i].Filename == base {
-				meta = &man.Addons[i]
-				break
+		delete(entries, name)
+		enabled := meta.Enabled == nil || *meta.Enabled
+		size, ok := unpacked[name]
+		if !ok {
+			target := filepath.Join(dir, addonSubdir(sv.Loader, meta.Kind), meta.Filename)
+			if !enabled {
+				target += disabledSuffix
 			}
+			size = extractZipEntry(f, target)
+			unpacked[name] = size
 		}
-		kind := "plugin"
-		if meta != nil {
-			kind = meta.Kind
-		}
-		target := filepath.Join(dir, addonSubdir(sv.Loader, kind), base)
-		os.MkdirAll(filepath.Dir(target), 0o755)
-		rc, _ := f.Open()
-		dst, _ := os.Create(target)
-		size, _ := io.Copy(dst, rc)
-		dst.Close()
-		rc.Close()
-		addon := &models.Addon{
-			ID: newID(), ServerID: sv.ID, Name: base, Filename: base, Kind: kind, Enabled: true, SizeBytes: size,
-		}
-		if meta != nil {
-			addon.SourceURL = meta.SourceURL
-			addon.Name = meta.Name
-		}
-		_ = a.Store.CreateAddon(r.Context(), addon)
+		_ = a.Store.CreateAddon(r.Context(), &models.Addon{
+			ID: newID(), ServerID: sv.ID, ModpackID: packIDs[meta.ModpackID],
+			Name: firstNonEmpty(meta.Name, meta.Filename), Filename: meta.Filename,
+			Kind: meta.Kind, SourceURL: meta.SourceURL, Enabled: enabled, SizeBytes: size,
+		})
+	}
+	// Anything the manifest did not describe still gets unpacked, keyed by the
+	// kind directory it was archived under.
+	for name, f := range entries {
+		base := filepath.Base(name)
+		kind := firstNonEmpty(filepath.Base(filepath.Dir(name)), "plugin")
+		size := extractZipEntry(f, filepath.Join(dir, addonSubdir(sv.Loader, kind), base))
+		_ = a.Store.CreateAddon(r.Context(), &models.Addon{
+			ID: newID(), ServerID: sv.ID, Name: base, Filename: base,
+			Kind: kind, Enabled: true, SizeBytes: size,
+		})
 	}
 
 	a.Audit.Log(r.Context(), a.actor(r.Context()), "server.import", sv.ID, map[string]any{"name": sv.Name})
 	a.Bus.Publish("notification", map[string]any{"level": "success", "title": "Imported " + sv.Name})
 	writeJSON(w, http.StatusCreated, map[string]any{"server": sv, "warning": warning})
+}
+
+// extractZipEntry writes one archive entry to target, reporting its size.
+func extractZipEntry(f *zip.File, target string) int64 {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return 0
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return 0
+	}
+	defer rc.Close()
+	dst, err := os.Create(target)
+	if err != nil {
+		return 0
+	}
+	defer dst.Close()
+	size, _ := io.Copy(dst, rc)
+	return size
 }
 
 func safeName(s string) string {

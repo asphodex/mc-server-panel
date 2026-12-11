@@ -72,9 +72,16 @@ func (a *App) handleInstallMod(w http.ResponseWriter, r *http.Request) {
 		FileID      string `json:"fileId"`
 		Name        string `json:"name"`
 		Environment string `json:"environment"`
+		ModpackID   string `json:"modpackId"`
 	}
 	if err := readJSON(r, &in); err != nil || in.ProjectID == "" {
 		writeErr(w, http.StatusBadRequest, "source and projectId are required")
+		return
+	}
+	// A modpackId files the new mod into that collection instead of leaving it
+	// standalone.
+	modpackID, ok := a.resolveModpackID(w, r, sv.ID, in.ModpackID)
+	if !ok {
 		return
 	}
 	filter := registry.FilterFor(sv.Loader, sv.MCVersion)
@@ -95,7 +102,8 @@ func (a *App) handleInstallMod(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addon := &models.Addon{
-		ID: newID(), ServerID: sv.ID, Name: firstNonEmpty(in.Name, resolved.Filename),
+		ID: newID(), ServerID: sv.ID, ModpackID: modpackID,
+		Name:     firstNonEmpty(in.Name, resolved.Filename),
 		Filename: resolved.Filename, Kind: filter.Kind, SourceURL: resolved.URL,
 		Environment: in.Environment, Enabled: true, SizeBytes: size,
 	}

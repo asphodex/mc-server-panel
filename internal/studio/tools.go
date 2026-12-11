@@ -8,6 +8,7 @@ import (
 
 	"mc-server-panel/internal/llm"
 	"mc-server-panel/internal/models"
+	"mc-server-panel/internal/websearch"
 )
 
 func toolDefs() []llm.Tool {
@@ -48,6 +49,16 @@ func toolDefs() []llm.Tool {
 			Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`),
 		},
 		{
+			Name:        "web_search",
+			Description: "Search the public web. Use it only for things the platform documentation does not cover — third-party library APIs, unfamiliar error messages, examples from other mods. Returns titles, URLs and snippets; follow up with read_url for the promising ones.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"Search query"}},"required":["query"]}`),
+		},
+		{
+			Name:        "read_url",
+			Description: "Fetch a public web page and return it as plain text. Use it on URLs from web_search, or on a documentation/source URL you already know.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","description":"http(s) URL"}},"required":["url"]}`),
+		},
+		{
 			Name:        "build",
 			Description: "Compile the project with Gradle in an isolated sandbox. Returns the build outcome and the tail of the log. The first build may take several minutes (dependency download).",
 			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
@@ -64,6 +75,7 @@ func (a *Agent) execTool(ctx context.Context, mod *models.StudioMod, call llm.To
 		Content string `json:"content"`
 		Old     string `json:"old"`
 		New     string `json:"new"`
+		URL     string `json:"url"`
 	}
 	if err := json.Unmarshal([]byte(call.Args), &args); err != nil {
 		return "error: invalid tool arguments: " + err.Error()
@@ -140,6 +152,38 @@ func (a *Agent) execTool(ctx context.Context, mod *models.StudioMod, call llm.To
 		a.publish(mod.ID, map[string]any{"kind": "files"})
 		return "deleted " + args.Path
 
+	case "web_search":
+		if strings.TrimSpace(args.Query) == "" {
+			return "error: empty query"
+		}
+		cfg, err := a.SearchConfig(ctx)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		hits, err := websearch.Search(ctx, cfg, args.Query, 6)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		var b strings.Builder
+		for _, h := range hits {
+			fmt.Fprintf(&b, "== %s\n%s\n%s\n\n", h.Title, h.URL, h.Snippet)
+		}
+		return b.String()
+
+	case "read_url":
+		cfg, err := a.SearchConfig(ctx)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		if !cfg.Enabled() {
+			return "error: web access is disabled in the panel settings"
+		}
+		text, err := websearch.Fetch(ctx, args.URL)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return llm.Truncate(text, 24*1024)
+
 	case "build":
 		return a.RunBuild(ctx, mod)
 
@@ -150,8 +194,23 @@ func (a *Agent) execTool(ctx context.Context, mod *models.StudioMod, call llm.To
 
 // RunBuild executes the sandboxed build, records it and distributes the jar.
 func (a *Agent) RunBuild(ctx context.Context, mod *models.StudioMod) string {
+	a.setBuilding(mod.ID, true)
+	defer a.setBuilding(mod.ID, false)
 	a.publish(mod.ID, map[string]any{"kind": "buildStart"})
-	res, err := a.Builder.Build(ctx, a.WS, mod.ID)
+
+	// Stream the log to the UI in small batches: the first build of an MC
+	// version runs for many minutes, and a per-line event storm would swamp
+	// the bus (slow SSE consumers drop events).
+	logs := newLogBatcher(func(lines []string) {
+		a.publish(mod.ID, map[string]any{"kind": "buildLog", "lines": lines})
+	})
+	// A prewarmed toolchain cache for this platform+version, if one was shipped
+	// with the project, is applied before the first build that needs it.
+	if a.Caches != nil {
+		a.Caches.EnsureFor(mod.Platform, mod.MCVersion, logs.add)
+	}
+	res, err := a.Builder.Build(ctx, a.WS, mod.ID, logs.add)
+	logs.stop()
 	if err != nil {
 		a.publish(mod.ID, map[string]any{"kind": "buildEnd", "ok": false})
 		return "error: " + err.Error()
@@ -170,11 +229,13 @@ func (a *Agent) RunBuild(ctx context.Context, mod *models.StudioMod) string {
 	}
 	a.publish(mod.ID, map[string]any{"kind": "buildEnd", "ok": res.OK})
 
-	status := "BUILD FAILED"
 	if res.OK {
-		status = "BUILD SUCCESSFUL — jar produced and stored"
+		return "BUILD SUCCESSFUL — jar produced and stored\n\n" + llm.TruncateHead(res.Log, 2*1024)
 	}
-	return status + "\n\n" + llm.TruncateHead(res.Log, 8*1024)
+	// Lead with the diagnosis: the raw tail of a Gradle failure is stack frames,
+	// and the line that explains the failure sits far above it.
+	return "BUILD FAILED\n\n" + summarizeBuildLog(res.Log) +
+		"--- end of raw log ---\n" + llm.TruncateHead(res.Log, 6*1024)
 }
 
 // stripTags removes ts_headline's <b> markers from snippets.

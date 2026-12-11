@@ -28,6 +28,21 @@ services:
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       CURSEFORGE_API_KEY: ${CURSEFORGE_API_KEY:-}
+      # Mod Studio builds run in sibling containers, which cannot see the
+      # panel's own filesystem: point them at the volume backing DATA_DIR.
+      STUDIO_DATA_MOUNT: "${COMPOSE_PROJECT_NAME:-mc-server-panel}_panel-data"
+      STUDIO_BUILDER_IMAGE: ${STUDIO_BUILDER_IMAGE:-gradle:8.14-jdk21}
+      # Prewarmed toolchain caches, bind-mounted from the project directory so
+      # a bundle copied here is picked up automatically by the next build.
+      STUDIO_CACHE_DIR: /toolchains
+      # Sandbox limits. Builds are serialized, so this is the peak a single
+      # build may take. The first build of an MC version decompiles Minecraft
+      # and needs ~5g; every later build of that version reuses the cache in
+      # DATA_DIR/studio/gradle-cache and fits in 2g. On a small host: run the
+      # first build with servers stopped, or copy a warmed gradle-cache in.
+      STUDIO_BUILD_MEMORY: ${STUDIO_BUILD_MEMORY:-5g}
+      STUDIO_BUILD_SWAP: ${STUDIO_BUILD_SWAP:-}
+      STUDIO_BUILD_CPUS: ${STUDIO_BUILD_CPUS:-2}
     ports:
       # Panel UI/API.
       - "${PANEL_PORT:-8080}:8080"
@@ -35,6 +50,9 @@ services:
       - "25565-25600:25565-25600"
     volumes:
       - panel-data:/data
+      - ./toolchains:/toolchains
+      # Lets Mod Studio start build containers on the host daemon.
+      - /var/run/docker.sock:/var/run/docker.sock
 
 volumes:
   db-data:

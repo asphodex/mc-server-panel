@@ -167,42 +167,62 @@ func (s *Store) DeleteWorld(ctx context.Context, id string) error {
 
 // --- Addons ---
 
+const addonCols = `SELECT id,server_id,modpack_id,name,filename,kind,source_url,environment,enabled,size_bytes,created_at`
+
+func scanAddon(row scanner) (*models.Addon, error) {
+	var a models.Addon
+	err := row.Scan(&a.ID, &a.ServerID, &a.ModpackID, &a.Name, &a.Filename, &a.Kind,
+		&a.SourceURL, &a.Environment, &a.Enabled, &a.SizeBytes, &a.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
 func (s *Store) ListAddons(ctx context.Context, serverID string) ([]models.Addon, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT id,server_id,name,filename,kind,source_url,environment,enabled,size_bytes,created_at
-		 FROM addons WHERE server_id=$1 ORDER BY created_at`, serverID)
+	rows, err := s.pool.Query(ctx, addonCols+` FROM addons WHERE server_id=$1 ORDER BY created_at`, serverID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []models.Addon
 	for rows.Next() {
-		var a models.Addon
-		if err := rows.Scan(&a.ID, &a.ServerID, &a.Name, &a.Filename, &a.Kind, &a.SourceURL, &a.Environment, &a.Enabled, &a.SizeBytes, &a.CreatedAt); err != nil {
+		a, err := scanAddon(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, a)
+		out = append(out, *a)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) CreateAddon(ctx context.Context, a *models.Addon) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO addons(id,server_id,name,filename,kind,source_url,environment,enabled,size_bytes)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		a.ID, a.ServerID, a.Name, a.Filename, a.Kind, a.SourceURL, a.Environment, a.Enabled, a.SizeBytes)
+		`INSERT INTO addons(id,server_id,modpack_id,name,filename,kind,source_url,environment,enabled,size_bytes)
+		 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		a.ID, a.ServerID, a.ModpackID, a.Name, a.Filename, a.Kind, a.SourceURL, a.Environment, a.Enabled, a.SizeBytes)
 	return err
 }
 
 func (s *Store) GetAddon(ctx context.Context, id string) (*models.Addon, error) {
-	var a models.Addon
-	err := s.pool.QueryRow(ctx,
-		`SELECT id,server_id,name,filename,kind,source_url,environment,enabled,size_bytes,created_at FROM addons WHERE id=$1`, id).
-		Scan(&a.ID, &a.ServerID, &a.Name, &a.Filename, &a.Kind, &a.SourceURL, &a.Environment, &a.Enabled, &a.SizeBytes, &a.CreatedAt)
+	a, err := scanAddon(s.pool.QueryRow(ctx, addonCols+` FROM addons WHERE id=$1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return &a, err
+	return a, err
+}
+
+func (s *Store) UpdateAddon(ctx context.Context, a *models.Addon) error {
+	ct, err := s.pool.Exec(ctx,
+		`UPDATE addons SET modpack_id=$2,name=$3,kind=$4,source_url=$5,environment=$6,enabled=$7,size_bytes=$8 WHERE id=$1`,
+		a.ID, a.ModpackID, a.Name, a.Kind, a.SourceURL, a.Environment, a.Enabled, a.SizeBytes)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeleteAddon(ctx context.Context, id string) error {

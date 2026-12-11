@@ -32,6 +32,7 @@ type App struct {
 	Audit     *audit.Logger
 	StudioWS  *studio.Workspace
 	Agent     *studio.Agent
+	Caches    *studio.CacheStore
 	WebFS     fs.FS // embedded SPA assets (may be nil in dev)
 }
 
@@ -73,7 +74,15 @@ func (a *App) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/servers/{id}/addons", a.handleListAddons)
 	api.HandleFunc("POST /api/servers/{id}/addons", a.handleUploadAddon)
+	api.HandleFunc("PUT /api/servers/{id}/addons/{addonId}", a.handleUpdateAddon)
 	api.HandleFunc("DELETE /api/servers/{id}/addons/{addonId}", a.handleDeleteAddon)
+
+	api.HandleFunc("GET /api/servers/{id}/modpacks", a.handleListModpacks)
+	api.HandleFunc("GET /api/servers/{id}/modpacks/search", a.handleSearchModpacks)
+	api.HandleFunc("GET /api/servers/{id}/modpacks/versions", a.handleModpackVersions)
+	api.HandleFunc("POST /api/servers/{id}/modpacks", a.handleInstallModpack)
+	api.HandleFunc("POST /api/servers/{id}/modpacks/{packId}/retry", a.handleRetryModpack)
+	api.HandleFunc("DELETE /api/servers/{id}/modpacks/{packId}", a.handleDeleteModpack)
 
 	api.HandleFunc("GET /api/mod-sources", a.handleModSources)
 	api.HandleFunc("GET /api/servers/{id}/mods/categories", a.handleModCategories)
@@ -98,6 +107,15 @@ func (a *App) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/studio/llm", a.handleStudioLLMGet)
 	api.HandleFunc("PUT /api/studio/llm", a.handleStudioLLMPut)
+	api.HandleFunc("GET /api/studio/search", a.handleStudioSearchGet)
+	api.HandleFunc("PUT /api/studio/search", a.handleStudioSearchPut)
+	api.HandleFunc("GET /api/studio/caches", a.handleStudioCaches)
+	api.HandleFunc("POST /api/studio/caches/export", a.handleStudioCacheExport)
+	api.HandleFunc("POST /api/studio/caches/upload", a.handleStudioCacheUpload)
+	api.HandleFunc("POST /api/studio/caches/{name}/import", a.handleStudioCacheImport)
+	api.HandleFunc("DELETE /api/studio/caches/{name}", a.handleStudioCacheDelete)
+	api.HandleFunc("GET /api/studio/caches/{name}/download", a.handleStudioCacheDownload)
+
 	api.HandleFunc("GET /api/studio/mods", a.handleStudioList)
 	api.HandleFunc("POST /api/studio/mods", a.handleStudioCreate)
 	api.HandleFunc("GET /api/studio/mods/{id}", a.handleStudioGet)

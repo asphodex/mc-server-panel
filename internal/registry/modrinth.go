@@ -12,9 +12,9 @@ const modrinthBase = "https://api.modrinth.com/v2"
 
 func (r *Registry) searchModrinth(ctx context.Context, query string, f Filter, offset int) (*SearchPage, error) {
 	// Build facets: project_type, version, and an OR-group of loader categories.
-	groups := [][]string{
-		{"project_type:" + f.ProjType},
-		{"versions:" + f.MCVersion},
+	groups := [][]string{{"project_type:" + f.ProjType}}
+	if f.MCVersion != "" {
+		groups = append(groups, []string{"versions:" + f.MCVersion})
 	}
 	if len(f.Cats) > 0 {
 		var cat []string
@@ -79,6 +79,7 @@ type modrinthFile struct {
 	URL      string `json:"url"`
 	Filename string `json:"filename"`
 	Primary  bool   `json:"primary"`
+	Size     int64  `json:"size"`
 	Hashes   struct {
 		Sha1 string `json:"sha1"`
 	} `json:"hashes"`

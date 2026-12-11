@@ -15,6 +15,7 @@ import (
 	"mc-server-panel/internal/models"
 	"mc-server-panel/internal/store"
 	"mc-server-panel/internal/studio"
+	"mc-server-panel/internal/websearch"
 )
 
 // studioPlatforms that can be scaffolded today. Docs can be fetched for more,
@@ -63,7 +64,7 @@ func (a *App) handleStudioLLMGet(w http.ResponseWriter, r *http.Request) {
 	for _, p := range cfg.Providers {
 		out = append(out, provOut{Name: p.Name, Kind: p.Kind, BaseURL: p.BaseURL, HasKey: p.APIKey != "", Models: p.Models})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+	writeJSON(w, http.StatusOK, map[string]any{"providers": out, "autoCompactTokens": cfg.AutoCompactTokens})
 }
 
 func (a *App) handleStudioLLMPut(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +104,46 @@ func (a *App) handleStudioLLMPut(w http.ResponseWriter, r *http.Request) {
 	a.handleStudioLLMGet(w, r)
 }
 
+// --- Web search configuration ---
+
+func (a *App) handleStudioSearchGet(w http.ResponseWriter, r *http.Request) {
+	cfg, err := a.Agent.SearchConfig(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider": cfg.Provider, "baseUrl": cfg.BaseURL, "hasKey": cfg.APIKey != "",
+	})
+}
+
+func (a *App) handleStudioSearchPut(w http.ResponseWriter, r *http.Request) {
+	var body websearch.Config
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	switch body.Provider {
+	case "", "duckduckgo", "brave", "searxng", "off":
+	default:
+		writeErr(w, http.StatusBadRequest, "unknown search provider")
+		return
+	}
+	// An empty key means "keep the stored one".
+	if body.APIKey == "" {
+		if old, err := a.Agent.SearchConfig(r.Context()); err == nil {
+			body.APIKey = old.APIKey
+		}
+	}
+	raw, _ := json.Marshal(body)
+	if err := a.Store.SetSetting(r.Context(), studio.SearchSettingsKey, string(raw)); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	a.Audit.Log(r.Context(), a.actor(r.Context()), "studio.search.update", body.Provider, nil)
+	a.handleStudioSearchGet(w, r)
+}
+
 // --- Mods CRUD ---
 
 func (a *App) handleStudioList(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +157,7 @@ func (a *App) handleStudioList(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range mods {
 		mods[i].Running = a.Agent.Running(mods[i].ID)
+		mods[i].Building = a.Agent.Building(mods[i].ID)
 		mods[i].Links, _ = a.Store.StudioModLinks(r.Context(), mods[i].ID)
 	}
 	writeJSON(w, http.StatusOK, mods)
@@ -192,6 +234,7 @@ func (a *App) handleStudioGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mod.Running = a.Agent.Running(mod.ID)
+	mod.Building = a.Agent.Building(mod.ID)
 	mod.Links, _ = a.Store.StudioModLinks(r.Context(), mod.ID)
 	ds, _ := a.Store.DocSet(r.Context(), mod.Platform, mod.MCVersion)
 	writeJSON(w, http.StatusOK, map[string]any{"mod": mod, "docs": ds})
@@ -546,7 +589,7 @@ func (a *App) handleStudioLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if mod.JarPath != "" {
-		if err := a.deployStudioJar(mod, sv.ID); err != nil {
+		if err := a.deployStudioJar(r.Context(), mod, sv.ID); err != nil {
 			writeErr(w, http.StatusInternalServerError, "linked, but jar copy failed: "+err.Error())
 			return
 		}
@@ -570,8 +613,22 @@ func (a *App) handleStudioUnlink(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// deployStudioJar copies the current jar into one linked server.
-func (a *App) deployStudioJar(mod *models.StudioMod, serverID string) error {
+// studioAddonKind maps a studio platform to the addon bucket used by the
+// server's Addons tab.
+func studioAddonKind(mod *models.StudioMod) string {
+	if mod.Platform == "paper" || mod.Platform == "purpur" {
+		return "plugin"
+	}
+	return "mod"
+}
+
+// studioSourceURL marks an addon as owned by a studio mod, so the Addons tab
+// can label it and deleting it there can drop the link too.
+func studioSourceURL(modID string) string { return "studio:" + modID }
+
+// deployStudioJar copies the current jar into one linked server and records it
+// as an addon — otherwise the jar would sit on disk invisible to the panel.
+func (a *App) deployStudioJar(ctx context.Context, mod *models.StudioMod, serverID string) error {
 	dir := studioTargetDir(mod, a.Storage.ServerDir(serverID))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -580,12 +637,52 @@ func (a *App) deployStudioJar(mod *models.StudioMod, serverID string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, studioJarFilename(mod)), data, 0o644)
+	filename := studioJarFilename(mod)
+	if err := os.WriteFile(filepath.Join(dir, filename), data, 0o644); err != nil {
+		return err
+	}
+	return a.recordStudioAddon(ctx, mod, serverID, filename, int64(len(data)))
 }
 
-// removeStudioJar deletes the deployed jar from a server (best-effort).
-func (a *App) removeStudioJar(_ context.Context, mod *models.StudioMod, serverID string) {
-	_ = os.Remove(filepath.Join(studioTargetDir(mod, a.Storage.ServerDir(serverID)), studioJarFilename(mod)))
+// recordStudioAddon creates or refreshes the addons row for a deployed jar.
+func (a *App) recordStudioAddon(ctx context.Context, mod *models.StudioMod, serverID, filename string, size int64) error {
+	existing, err := a.Store.ListAddons(ctx, serverID)
+	if err != nil {
+		return err
+	}
+	for _, ad := range existing {
+		if ad.Filename == filename {
+			ad.Name = mod.Name
+			ad.SizeBytes = size
+			return a.Store.UpdateAddon(ctx, &ad)
+		}
+	}
+	return a.Store.CreateAddon(ctx, &models.Addon{
+		ID:          newID(),
+		ServerID:    serverID,
+		Name:        mod.Name,
+		Filename:    filename,
+		Kind:        studioAddonKind(mod),
+		SourceURL:   studioSourceURL(mod.ID),
+		Environment: "server",
+		Enabled:     true,
+		SizeBytes:   size,
+	})
+}
+
+// removeStudioJar deletes the deployed jar and its addon row (best-effort).
+func (a *App) removeStudioJar(ctx context.Context, mod *models.StudioMod, serverID string) {
+	filename := studioJarFilename(mod)
+	_ = os.Remove(filepath.Join(studioTargetDir(mod, a.Storage.ServerDir(serverID)), filename))
+	addons, err := a.Store.ListAddons(ctx, serverID)
+	if err != nil {
+		return
+	}
+	for _, ad := range addons {
+		if ad.Filename == filename {
+			_ = a.Store.DeleteAddon(ctx, ad.ID)
+		}
+	}
 }
 
 // DistributeStudioJar pushes a fresh build to every linked server. Wired as
@@ -596,7 +693,7 @@ func (a *App) DistributeStudioJar(ctx context.Context, mod *models.StudioMod, _ 
 		return
 	}
 	for _, serverID := range links {
-		if err := a.deployStudioJar(mod, serverID); err != nil {
+		if err := a.deployStudioJar(ctx, mod, serverID); err != nil {
 			a.Bus.Publish("notification", map[string]any{
 				"level": "error", "title": "Failed to deploy " + mod.Name + " to server", "msg": err.Error()})
 			continue

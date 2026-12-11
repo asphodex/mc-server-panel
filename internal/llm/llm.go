@@ -21,6 +21,9 @@ type Provider struct {
 // Config is the panel-wide LLM configuration stored in settings.
 type Config struct {
 	Providers []Provider `json:"providers"`
+	// AutoCompactTokens is the estimated prompt size at which the studio agent
+	// compacts the chat history mid-run (0 = default).
+	AutoCompactTokens int `json:"autoCompactTokens,omitempty"`
 }
 
 // FindModel locates the provider that serves the given model id. When model is

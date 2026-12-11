@@ -13,6 +13,18 @@ export interface Toast {
 type StatusMap = Record<string, string>;
 type MetricMap = Record<string, any>;
 
+/** Live state of a modpack install, pushed while its files are downloading. */
+export interface PackProgress {
+  serverId: string;
+  modpackId: string;
+  name: string;
+  status: string;
+  progress: number;
+  total: number;
+  error: string;
+}
+type PackMap = Record<string, PackProgress>;
+
 interface AppState {
   user: string | null;
   ready: boolean;
@@ -23,6 +35,7 @@ interface AppState {
   dismissToast: (id: number) => void;
   statuses: StatusMap;
   metrics: MetricMap;
+  packs: PackMap;
 }
 
 const Ctx = createContext<AppState>(null as any);
@@ -36,6 +49,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [statuses, setStatuses] = useState<StatusMap>({});
   const [metrics, setMetrics] = useState<MetricMap>({});
+  const [packs, setPacks] = useState<PackMap>({});
 
   const pushToast = useCallback((t: Omit<Toast, "id">) => {
     const id = toastSeq++;
@@ -80,6 +94,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setStatuses((prev) => ({ ...prev, [ev.data.serverId]: ev.data.status }));
     } else if (ev.type === "metric") {
       setMetrics((prev) => ({ ...prev, [ev.data.serverId]: ev.data.metric }));
+    } else if (ev.type === "modpack") {
+      setPacks((prev) => ({ ...prev, [ev.data.modpackId]: ev.data }));
     } else if (ev.type === "notification") {
       pushToast({ level: ev.data.level || "info", title: ev.data.title, msg: ev.data.msg });
     }
@@ -93,7 +109,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <Ctx.Provider
-      value={{ user, ready, login, logout, toasts, pushToast, dismissToast, statuses, metrics }}
+      value={{ user, ready, login, logout, toasts, pushToast, dismissToast, statuses, metrics, packs }}
     >
       {children}
     </Ctx.Provider>

@@ -1,7 +1,9 @@
 # Build artifacts
 /out
 mc-panel
+server
 *.exe
+*.tsbuildinfo
 
 # Runtime data
 /data
@@ -9,11 +11,13 @@ mc-panel
 
 # Node / frontend
 web/node_modules
-# Keep web/dist out of git; it is generated. The Go build regenerates/embeds it.
-web/dist/assets
+web/dist
 
 # Env & editor
 .env
+.env.*
+!.env.example
 .idea
 .vscode
+.claude
 *.log

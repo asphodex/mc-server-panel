@@ -18,9 +18,13 @@ COPY . .
 COPY --from=web /web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/mc-panel ./cmd/server
 
-# 3) Runtime: needs a JRE to launch Minecraft servers.
+# 3) Runtime: needs a JRE to launch Minecraft servers, plus the docker CLI so
+#    Mod Studio can run builds in sibling containers (mount the host socket).
 FROM eclipse-temurin:21-jre
 WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends docker.io \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/mc-panel /usr/local/bin/mc-panel
 ENV DATA_DIR=/data \
     HTTP_ADDR=:8080
